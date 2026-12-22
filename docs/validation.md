@@ -2,12 +2,13 @@
 
 How close is the simulator's 56 km/h (35 mph) full-width rigid-barrier crash to a real one? This page compares three of its cars with public crash tests by the US National Highway Traffic Safety Administration (NHTSA).
 
-**In short:** 10 of 24 comparisons fall within the scatter of real tests, 14 don't.
+**In short:** 19 of 24 comparisons fall within the scatter of real tests, 5 don't.
 
-- **The Lexus** gets crush, average deceleration, time to standstill and rebound right. Its peak deceleration is 42% too high.
-- **The Mustang** gets crush, peak and rebound right, but takes 15% too long to stop.
-- **The Crown Victoria** misses on everything except the pulse's overall strength.
-- **The shape of the pulse is wrong for all three.** The model hits too hard in the first 10 ms and then swings up and down more than a real car.
+- **All three cars** get crush, average deceleration, time to standstill and the pulse's overall strength right.
+- **The Lexus** misses only on rebound: it bounces back 3.6 km/h too fast.
+- **The Mustang** has a peak deceleration 37% too low, and its pulse has the wrong shape.
+- **The Crown Victoria** misses only on scatter, and only just.
+- **The front was fitted to these same tests.** So this shows that one front structure can follow three real cars, not that the simulator predicts a crash it hasn't seen.
 
 The simulator stays **a teaching model, not a validated one**.
 
@@ -21,14 +22,14 @@ Test values are from the sensors' recordings, model values from the app's own se
 
 | | Within | Lexus RX 350: tests / model | Mustang: test / model | Crown Victoria: test / model |
 |---|---|---|---|---|
-| Crush (cabin travel to standstill), mm | ±18.3% | 651 / 536 (−17.7%) | 704 / 685 (−2.7%) | 881 / 679 (**−23.0%**) |
-| Peak deceleration, g | ±29.4% | 48.5 / 69.1 (**+42.4%**) | 46.2 / 35.5 (−23.2%) | 30.0 / 53.2 (**+77.0%**) |
-| Average deceleration to standstill, g | ±11.0% | 24.6 / 25.4 (+3.2%) | 20.8 / 18.2 (**−12.2%**) | 17.0 / 15.0 (**−11.4%**) |
-| Time to zero velocity, ms | ±10.2% | 64.7 / 63.0 (−2.6%) | 76.4 / 87.8 (**+14.9%**) | 94.0 / 106.6 (**+13.4%**) |
-| Rebound speed, km/h | ±2.5 | 8.1 / 8.6 (+0.5) | 8.2 / 6.5 (−1.7) | 11.5 / 4.4 (**−7.2**) |
-| Shape: magnitude, % | ±16.2 | +14.3 | −10.8 | +2.1 |
-| Shape: phase, % | 11.0 | **20.1** | **19.2** | **27.3** |
-| Shape: scatter, % of the peak | 16.2 | **27.1** | **21.5** | **43.2** |
+| Crush (cabin travel to standstill), mm | ±18.3% | 651 / 625 (−4.1%) | 704 / 652 (−7.4%) | 881 / 856 (−2.9%) |
+| Peak deceleration, g | ±29.4% | 48.5 / 45.0 (−7.2%) | 46.2 / 29.1 (**−37.0%**) | 30.0 / 28.3 (−5.7%) |
+| Average deceleration to standstill, g | ±11.0% | 24.6 / 24.3 (−1.4%) | 20.8 / 20.7 (−0.4%) | 17.0 / 17.1 (+0.9%) |
+| Time to zero velocity, ms | ±10.2% | 64.7 / 66.0 (+2.0%) | 76.4 / 77.4 (+1.3%) | 94.0 / 93.6 (−0.4%) |
+| Rebound speed, km/h | ±2.5 | 8.1 / 11.7 (**+3.6**) | 8.2 / 10.1 (+2.0) | 11.5 / 10.8 (−0.7) |
+| Shape: magnitude, % | ±16.2 | −1.5 | −3.9 | −0.2 |
+| Shape: phase, % | 11.0 | 10.5 | **15.9** | 10.4 |
+| Shape: scatter, % of the peak | 16.2 | 12.9 | **18.2** | **16.8** |
 
 **Bold: outside the tolerance.** The speed change (Δv) is the impact speed plus the rebound. Average deceleration and time to zero velocity are two views of the same thing, so they agree or miss together.
 
@@ -36,39 +37,38 @@ For information, not judged:
 
 | | Lexus | Mustang | Crown Victoria |
 |---|---|---|---|
-| Average over the first 10 ms, test / model, g | 10.1 / 31.0 | 4.7 / 19.3 | 2.8 / 30.6 |
-| Time of the peak, test / model, ms | 46 / 42 | 65 / 8 | 77 / 7 |
+| Average over the first 10 ms, test / model, g | 10.1 / 11.3 | 4.7 / 11.0 | 2.8 / 6.7 |
+| Time of the peak, test / model, ms | 46 / 51 | 65 / 56 | 77 / 57 |
 | Mass, test (with dummies and equipment) / model, kg | 2,176 / 1,950 | 1,764 / 1,890 | 2,013 / 1,870 |
-| Model at the test's mass: crush, peak, time to zero | 568 mm, 65.6 g, 67 ms | 649 mm, 37.7 g, 84 ms | 730 mm, 50.0 g, 109 ms |
-| Car shorter after the test (centreline) / model's front face pushed back for good, mm | 484 and 482 / 559 | 594 / 642 | 519 / 634 |
+| Model at the test's mass: crush, peak, time to zero | 666 mm, 40.7 g, 73 ms | 614 mm, 33.2 g, 71 ms | 893 mm, 27.4 g, 97 ms |
+| Car shorter after the test (centreline) / model's front face pushed back for good, mm | 484 and 482 / 612 | 594 / 560 | 519 / 834 |
 
 ## What agrees and what doesn't
 
-- **The broad result is right for the Lexus and the Mustang.** How far the car crushes and how hard it bounces back are within what two real tests of one car differ by. The Lexus's crush only just is: 17.7% low against a limit of 18.3%.
-- **The front is too stiff at first touch.** In the first 10 ms the model's cabin slows three to eleven times as hard as the real one. The likely reason: a real car starts with soft parts (bumper cover, foam, crush cans), while the lattice's whole front face meets the wall at once, as strong as the structure behind it.
-- **The pulse rings.** Real pulses build up to a peak late in the crash. The model's drops to about zero after its first blow and swings back, most of all in the Lexus.
-- **A simple curve does better on shape.** A plain half-sine fitted to each test's stopping time and rebound scores 8–12% on phase and 13–14% on scatter, closer than the model for all three cars.
-- **The Crown Victoria is the weakest.** Its front stiffness was set by hand, not from a crash test.
-- **Mass isn't the cause.** At the tests' own masses the same faults remain.
+- **The broad result is right for all three.** Crush is within 8% of the tests, stopping time within 2%.
+- **The first touch is much softer than it was,** and matches for the Lexus. The Mustang and Crown Victoria still slow about twice as hard as the real cars in the first 10 ms.
+- **The Mustang's peak is too low and too early.** The real car's pulse climbs to 46 g late in the crash; the model's stays near 29 g. Before the front was fitted, this comparison agreed: it is the price of one front structure for every car.
+- **The Lexus bounces back too fast.** Hardened metal springs back more.
+- **The Crown Victoria stays crushed too far.** The model's front face ends 834 mm back; the real car was 519 mm shorter. The two aren't measured the same way, but the gap is large.
+- **A simple curve still does better on shape** for the Mustang and the Crown Victoria. A plain half-sine fitted to each test's stopping time and rebound scores 8–12% on phase and 13–14% on scatter. The Lexus's model now matches it.
 
-### What was tried
+### How the front was fitted
 
-Changes to a copy of the solver, to find the cause. None is in the app:
+Until 22 December 2026 the whole crumple zone had one strength, and 10 of the 24 comparisons agreed. The front was too stiff at first touch and the pulse rang: the Lexus peaked at 69 g instead of 48.5, the Crown Victoria at 53 g instead of 30. A finer lattice, more damping, a soft nose alone or hardening alone didn't fix it. Together, these did:
 
-| Change | Outcome |
-|---|---|
-| Lattice 2× and 3× finer | The first blow stays (Crown Victoria: 53, 57 and 52 g) and so does the ringing. It isn't a matter of resolution. |
-| 2.5× and 5× the structural damping | Still 15 and 14 misses. Crush falls well short (Lexus −24% and −28%). |
-| Front end softer at the nose, stiffer at the firewall | The first blow drops by a third to a half, but the Lexus's peak rises further and, in the softest version, the Mustang crushes over 900 mm. |
-| Steel that hardens as it bends, with a front 20% softer | The best so far for the Lexus: peak 55 g (within the tolerance), scatter 21%. Slightly worse for the Mustang; the Crown Victoria still misses. |
+- **A soft nose.** The front's stiffness starts at 7% at the bumper face and rises evenly to its full value over 0.6 m.
+- **Hardening.** A spring's yield strain grows by 8 times its plastic strain.
+- **A front 18% softer** behind the nose.
 
-So no single setting fixes it. The likely way forward is hardening steel plus a soft nose, with each car's front fitted to its own test. That would change every crash in the app and its games, and the limits at which parts come off would need setting again.
+The numbers are the same for every car (`FRONT` in `js/physics.js`). The strain at which a front bumper comes off was set again to suit, and so was the front stiffness of the SF90, Crown Victoria and Ram (`frontK`), by judgement rather than from a test.
+
+**It only holds for the lattice as used.** With the lab sedan's lattice 2 and 3 times finer, crush grows from 684 to 784 and 824 mm.
 
 ## What it means when you use the simulator
 
 - **Fine for:** comparing settings (speed, stiffness, mass, belts and airbags), and seeing how crush, stopping time and deceleration hang together.
-- **Not for:** a real car's peak deceleration, or what happens at a given millisecond.
-- **Injury numbers inherit the pulse's faults.** The dummy is driven by this pulse. How much that shifts its readings hasn't been measured.
+- **Not for:** predicting a real car's peak deceleration, or what happens at a given millisecond.
+- **Injury numbers inherit the pulse's faults.** The dummy is driven by this pulse, and it is sensitive to it: fitting the front moved the Lexus's HIC15 from 562 to 695 and the Mustang's from 307 to 413. The dummy itself hasn't been compared with the tests.
 - **Only this crash was compared:** full width, rigid barrier, 56 km/h. Nothing here says how good the other speeds, barriers, labs or cars are.
 
 ## Method
@@ -77,7 +77,7 @@ So no single setting fixes it. The likely way forward is hardening steel plus a 
 
 - **Tests.** The mean of the left and right accelerometers at the rear of the passenger compartment (rear sills or rear-seat crossmember), as recorded, less their mean before contact.
 - **Model.** The mean motion of the cabin's nodes, from first contact.
-- **Both** are filtered to channel class CFC 60 with the same code. Speed and travel are integrated from the deceleration, starting at the impact speed. Crush is the cabin's travel until it stops, the usual way to get it from an accelerometer. The app's own crush figure (how far the front face moves toward the cabin) is a little larger, 583 mm for the Lexus.
+- **Both** are filtered to channel class CFC 60 with the same code. Speed and travel are integrated from the deceleration, starting at the impact speed. Crush is the cabin's travel until it stops, the usual way to get it from an accelerometer. The app's own crush figure (how far the front face moves toward the cabin) is a little larger, 668 mm for the Lexus.
 
 **The shape numbers** cover the first 150 ms. Magnitude and phase are Sprague and Geers' metrics: is the curve too strong or too weak overall, and does it rise and fall at the right times? Scatter is the standard deviation of the difference between the curves.
 

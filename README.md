@@ -23,7 +23,7 @@ There are also two game modes, with crashes worked out by the same solver:
 - **[Race](#race-game-mode):** drive it yourself, three laps of a city street circuit against seven rivals through two-way traffic, on three tracks.
 - **[Destruction](#destruction-game-mode):** drive into a busy junction (three of them) and cause as much damage as you can, Burnout-style, with gas tankers that explode.
 
-> **A teaching model, not a validated one.** Compared with public 56 km/h barrier tests, the Lexus's crush, stopping time and rebound fall within the scatter of real tests. Its peak deceleration is 42% too high, and the shape of the crash pulse is off for all three cars compared ([details](docs/validation.md)). Use it to compare settings and see trends, not to predict real injuries.
+> **A teaching model, not a validated one.** Compared with public 56 km/h barrier tests, 19 of 24 measures of three cars fall within the scatter of real tests: crush, average deceleration and stopping time for all three. The Mustang's peak deceleration is 37% too low and the Lexus bounces back too fast ([details](docs/validation.md)). The front's strength was fitted to those same tests, and other speeds, barriers and cars haven't been compared. Use it to compare settings and see trends, not to predict real injuries.
 
 ---
 
@@ -689,11 +689,13 @@ Each car is a 3D grid of point masses (**nodes**) joined by springs (**distance 
 
   | Zone | Stiffness | Yield strain |
   |---|---|---|
-  | Front crumple zone (ahead of the firewall) | 1× (× the Soft/Standard/Stiff setting) | 1× |
-  | Engine block (inside the crumple zone) | 2.5× | 2.5× |
+  | Front crumple zone (ahead of the firewall) | 0.06× at the bumper face, rising evenly to 0.82× over 0.6 m (× the Soft/Standard/Stiff setting and the car's own `frontK`) | 1×, and it hardens |
+  | Engine block (inside the crumple zone) | 2.5× the crumple zone's | 2.5×, and it hardens |
   | Passenger safety cell | 2.5× | 2.4× |
   | Rear structure | 1.5× | 1.2× |
   | Ghost springs | 0.15× | 1× |
+
+  The soft nose stands for the bumper cover, foam and crush cans that give way first. **Hardening:** a front spring's yield strain grows by 8 times its plastic strain, as folds stack up. These numbers are the same for every car and were fitted to [three public barrier tests](docs/validation.md).
 
   The zones are placed relative to each car's H-point (the driver's hip point) and rear axle, so every car gets a crumple zone, an engine, a cabin and a rear of the right size.
 
@@ -713,7 +715,7 @@ The structure is integrated with **XPBD**, extended position-based dynamics (Mac
    ```
 
    Stiffness is physical. A spring of stiffness *k* behaves like one, independent of the step size, and each spring carries 8% of critical damping.
-3. **Plastic yield.** If the spring's elastic strain after the correction exceeds its yield strain, the excess flows plastically: **the rest length moves**. The steel stays bent instead of springing back. The stretch energy this takes out of the spring is booked as plastic deformation energy, and the accumulated plastic strain is stored per spring. Rest lengths are clamped to 0.25–1.8× their original length, which models crushed structure bottoming out.
+3. **Plastic yield.** If the spring's elastic strain after the correction exceeds its yield strain (which grows with the plastic strain in the front), the excess flows plastically: **the rest length moves**. The steel stays bent instead of springing back. The stretch energy this takes out of the spring is booked as plastic deformation energy, and the accumulated plastic strain is stored per spring. Rest lengths are clamped to 0.25–1.8× their original length, which models crushed structure bottoming out.
 4. **Contacts.** Penetrating nodes are pushed out (next section).
 5. **Friction.** Coulomb friction at every contact. The kinetic energy it removes, net of what went into springs and height, is booked as friction heat.
 6. **Velocities.** *v = (x − x\*) / Δt*, then a velocity pass for contacts with rigid bodies.
@@ -753,7 +755,7 @@ Imported cars are split into named parts: bumpers, hood, fenders, doors, trunk o
 
   | Part | Mass | Comes loose at (mean plastic strain of its mounts) |
   |---|---|---|
-  | Front / rear bumper | 9 / 7 kg | 16.5% / 15% |
+  | Front / rear bumper | 9 / 7 kg | 19% (of the rail ends just behind it) / 15% |
   | Hood | 15 kg | 25% |
   | Fender | 4 kg | 18% |
   | Front / rear door | 24 / 20 kg | 6% |
@@ -831,22 +833,22 @@ Rear impacts, which cause most fuel-tank fires, aren't simulated, so there is no
 
 | Crash | Crush | Peak (CFC 60) | Δv | Plastic energy | Time: CPU / GPU |
 |---|---|---|---|---|---|
-| Lab sedan, 56 km/h | 543 / 543 mm | 57.5 / 56.8 g | 66.1 / 66.1 km/h | 65.2 / 65.3% | 0.7 / 3.8 s |
-| Lexus, 56 km/h | 583 / 582 mm | 69.1 / 68.0 g | 66.0 / 66.0 km/h | 66.5 / 66.5% | 1.5 / 3.2 s |
-| Mustang, 48 km/h | 552 / 553 mm | 35.0 / 34.4 g | 55.7 / 55.8 km/h | 76.6 / 76.6% | 1.1 / 2.9 s |
+| Lab sedan, 56 km/h | 699 / 708 mm | 38.6 / 38.4 g | 67.9 / 68.0 km/h | 70.4 / 70.3% | 0.6 / 2.4 s |
+| Lexus, 56 km/h | 668 / 668 mm | 45.0 / 44.1 g | 69.0 / 68.9 km/h | 66.5 / 66.4% | 0.9 / 2.8 s |
+| Mustang, 48 km/h | 507 / 508 mm | 27.5 / 27.4 g | 62.4 / 62.4 km/h | 73.7 / 74.0% | 0.7 / 2.9 s |
 
-The peak deceleration comes out 1–2% lower on the GPU. Its telemetry is taken once per recorded frame (1 ms) rather than every 0.1 ms step, so the filtered peak is a little smoother.
+The peak deceleration comes out up to 2% lower on the GPU. Its telemetry is taken once per recorded frame (1 ms) rather than every 0.1 ms step, so the filtered peak is a little smoother.
 
 **When parts come loose** at 150 km/h into the rigid barrier (ms after contact, CPU / GPU):
 
 | Part | Lexus, realistic | Mustang, realistic | Lexus, dramatic |
 |---|---|---|---|
-| Front bumper | 14.3 / 14.3 | 18.3 / 17.3 | 2.8 / 2.3 |
-| Hood | 31.3 / 31.3 | 26.8 / 26.3 | 6.3 / 5.3 |
-| Front fenders (left, right) | 32.8, 32.3 / 32.3, 32.3 | 29.3, 29.8 / 29.3, 29.3 | 15.8, 16.3 / 15.3, 15.3 |
-| Front tyres burst | 20.3 / 20.3 | 18.8 / 18.8 | 20.3 / 20.3 |
-| Front wheels | stay on | 36.8 / 36.8 | 20.8 / 20.3 |
-| Doors | stay shut | stay shut | 36.3–39.3 / 36.3–39.3 |
+| Front bumper | 22.3 / 22.2 | 29.8 / 29.2 | 17.3 / 17.2 |
+| Hood | 31.3 / 30.2 | 28.3 / 28.2 | 6.8 / 6.2 |
+| Front fenders (left, right) | 33.3, 33.3 / 33.2, 33.2 | 32.3, 34.3 / 32.2, 33.2 | 15.8, 15.8 / 15.2, 15.2 |
+| Front tyres burst | 19.8 / 19.7 | 19.3 / 19.2 | 19.8 / 19.7 |
+| Front wheels | stay on | 36.8 / 36.7 | 21.8 / 21.2 |
+| Doors | stay shut | stay shut | 34.3–36.8 / 34.2–36.2 |
 
 Crush, peak, Δv and plastic energy agree within 2% in these. What happens later than 0.3 s (a swinging door tearing its last hinge) differs from run to run and isn't compared.
 
@@ -854,22 +856,22 @@ Crush, peak, Δv and plastic energy agree within 2% in these. What happens later
 
 | Car, mortar | Crush | Peak | Δv | Plastic energy |
 |---|---|---|---|---|
-| Lab sedan, weak | 214 / 230 mm | 36.7 / 35.7 g | 56.2 / 56.2 km/h | 31.2 / 30.1% |
-| Lab sedan, standard | 342 / 365 mm | 37.0 / 36.2 g | 56.3 / 56.1 km/h | 39.3 / 40.1% |
-| Lab sedan, strong | 523 / 541 mm | 50.1 / 50.2 g | 59.6 / 65.8 km/h | 61.7 / 65.3% |
-| Lexus, standard | 265 / 241 mm | 51.1 / 49.9 g | 54.8 / 56.4 km/h | 34.3 / 32.9% |
+| Lab sedan, weak | 389 / 397 mm | 29.4 / 27.8 g | 53.7 / 55.1 km/h | 31.5 / 31.8% |
+| Lab sedan, standard | 473 / 466 mm | 32.5 / 32.2 g | 56.1 / 56.3 km/h | 43.9 / 42.7% |
+| Lab sedan, strong | 645 / 635 mm | 39.6 / 39.3 g | 67.4 / 67.4 km/h | 70.0 / 69.8% |
+| Lexus, standard | 412 / 386 mm | 32.9 / 31.8 g | 56.2 / 56.5 km/h | 31.2 / 28.8% |
 
-Behind the strong mortar the car bounces back harder on the GPU, because its joints are solved in another order and fewer of them fail. Solving them in the GPU's order on the CPU moves its Δv the same way, to 62–65 km/h.
+The strong mortar holds at this speed: no joint fails in either solver.
 
 **The labs' crashes.** The same parts come loose in both:
 
 | Lab crash | What the lab reports | CPU | GPU |
 |---|---|---|---|
-| Overlap 40%, honeycomb, 40 mph | peak, crush, honeycomb crushed | 27.6 g, 502 mm, 398 mm | 27.5 g, 520 mm, 390 mm |
-| Overlap 25%, rigid, 40 mph | peak, crush, hinge pillar | 25.4 g, 428 mm, 157 mm | 25.0 g, 429 mm, 156 mm |
-| Two cars (Mustang vs 2,400 kg Lexus), 40 mph each | Δv A / B | 79.6 / 63.2 km/h | 79.8 / 63.6 km/h |
-| Side, barrier trolley 37 mph, mild steel | B-pillar, Δv | 252 mm, 38.7 km/h | 252 mm, 38.5 km/h |
-| Side, pole 20 mph | B-pillar, Δv | 42.7 mm, 49.7 km/h | 42.6 mm, 49.3 km/h |
+| Overlap 40%, honeycomb, 40 mph | peak, crush, honeycomb crushed | 25.7 g, 519 mm, 390 mm | 28.9 g, 534 mm, 390 mm |
+| Overlap 25%, rigid, 40 mph | peak, crush, hinge pillar | 29.4 g, 450 mm, 182 mm | 29.2 g, 449 mm, 186 mm |
+| Two cars (Mustang vs 2,400 kg Lexus), 40 mph each | Δv A / B | 83.3 / 67.3 km/h | 83.2 / 67.6 km/h |
+| Side, barrier trolley 37 mph, mild steel | B-pillar, Δv | 252 mm, 38.8 km/h | 252 mm, 38.8 km/h |
+| Side, pole 20 mph | B-pillar, Δv | 42.2 mm, 49.7 km/h | 42.2 mm, 49.3 km/h |
 
 **In the games.** Race and Destruction can run their crashes on the GPU too (the **Crash physics** button). The `world` barrier is covered there: up to 160 boxes and posts, as one distance field (the nearest shape's distance and normal), boxes that move at a steady speed (contacts and friction relative to the box), and roofs, with the CPU's contact rule. Cars that start in the air, at a height and pitch, are set up on the CPU before the first step. `gpu-check.js` compares such crashes with the CPU:
 
@@ -887,7 +889,7 @@ Behind the strong mortar the car bounces back harder on the GPU, because its joi
 | 2× finer | 4,230 | 46,905 | 1.1 s | 1.1 s | 1.0× |
 | 3× finer | 13,002 | 151,419 | 3.7 s | 1.8 s | 2.0× |
 
-The crush agrees within 3 mm at every resolution.
+The crush agrees within 8 mm at every resolution. It does grow with the resolution, from 684 mm to 784 and 824 mm: the front's strength was fitted on the lattice as used, so a finer one would need fitting again.
 
 ---
 
@@ -1022,7 +1024,7 @@ flowchart TB
   subgraph BUILD["3 · Model"]
     direction TB
     B1["Lattice fitted to the body<br/>Lexus: 999 nodes · 9,913 springs<br/>13 neighbours per node"]
-    B2["Zones: crumple zone 1× · engine block 2.5×<br/>safety cell 2.5× k, 2.4× yield · rear 1.5×"]
+    B2["Zones: crumple zone 0.06–0.82×, hardening · engine block 2.5×<br/>safety cell 2.5× k, 2.4× yield · rear 1.5×"]
     B3["Mass: 12% on the engine · 20 kg per wheel corner<br/>ghost nodes 0.25 kg carry the render mesh"]
     B4["Rigid barrier: concrete block, face at x = 0<br/>18 m wide · 3 m tall · friction 0.3"]
     B5["Parts on the lattice: bumpers, hood, fenders,<br/>doors, trunk, mirrors, panes, lamps, wheels"]
@@ -1274,7 +1276,7 @@ flowchart TB
   subgraph CAR["2 · Lexus RX 350"]
     direction TB
     C1["Standard lattice and zones"]
-    C2["Footwell option: cabin's outer three node layers,<br/>last 0.55 m before the firewall:<br/>sheet-metal strength 1.1× k, 1× yield"]
+    C2["Footwell option: cabin's outer three node layers,<br/>last 0.55 m before the firewall:<br/>sheet-metal strength 1.25× k, 1× yield"]
     C3["Measurement points: steering column · brake pedal<br/>toe pan · hinge pillar · dash"]
     C1 --> C2
     C1 --> C3
@@ -1756,10 +1758,10 @@ flowchart LR
   classDef bad fill:#fee2e2,stroke:#dc2626,color:#0f172a
   classDef mid fill:#fef3c7,stroke:#d97706,color:#0f172a
   classDef good fill:#dcfce7,stroke:#16a34a,color:#0f172a
-  P["Crash pulse:<br/>the cabin stops in about 63 ms"]
-  P --> U["Unbelted: the body keeps going at 35 mph<br/>until the wheel, windshield and dash stop it<br/>HIC15 about 2,300"]
-  P --> B["Plain belt: stops the torso, but with slack<br/>and no force limit, loading the chest hard<br/>HIC15 about 1,500"]
-  P --> F["Full system: pretensioner removes slack,<br/>limiter caps the belt at 4.5 kN, airbag catches head and chest<br/>HIC15 about 560"]
+  P["Crash pulse:<br/>the cabin stops in about 66 ms"]
+  P --> U["Unbelted: the body keeps going at 35 mph<br/>until the wheel, windshield and dash stop it<br/>HIC15 about 2,200"]
+  P --> B["Plain belt: stops the torso, but with slack<br/>and no force limit, loading the chest hard<br/>HIC15 about 2,000"]
+  P --> F["Full system: pretensioner removes slack,<br/>limiter caps the belt at 4.5 kN, airbag catches head and chest<br/>HIC15 about 700"]
   class U bad
   class B mid
   class F good
@@ -1971,7 +1973,7 @@ Energy grows with the square of speed, so 112 km/h carries four times the energy
 J = \int F\,dt = m\,\Delta v, \qquad \bar a = \frac{v_0^2}{2s}
 ```
 
-Stopping from 56 km/h over the Lexus's 0.58 m of crush averages 21 g. The measured peak (CFC 60) is 69 g, because a real pulse isn't square \[[20](#ref-20), [21](#ref-21)\].
+Stopping from 56 km/h over the Lexus's 0.67 m of crush averages 18 g. The simulated peak (CFC 60) is 45 g, because a real pulse isn't square \[[20](#ref-20), [21](#ref-21)\].
 
 The energy books (section 6 of the physics) account for the initial kinetic energy at every recorded frame:
 
@@ -2026,7 +2028,7 @@ Velocities come from the positions after all corrections:
 
 A 5 mm shell element gives about 1 µs, so a 100 ms crash needs about 10⁵ steps. The lattice's position-level solve is stable at much larger steps. Here the 0.1 ms step is set by the injury filters (below), not by stability.
 
-**Plastic flow.** After the correction, the spring's elastic extension is *e* = |*x_b* − *x_a*| − *L₀*, and its yield extension is *e_y* = *ε_y L*_orig. If |*e*| > *e_y*, the rest length moves by the excess and the steel stays bent \[[8](#ref-8)\]:
+**Plastic flow.** After the correction, the spring's elastic extension is *e* = |*x_b* − *x_a*| − *L₀*, and its yield extension is *e_y* = *ε_y L*_orig (1 + *h ε_p*), where *ε_p* is the plastic strain so far and *h* the hardening (8 in the crumple zone, 0 elsewhere). If |*e*| > *e_y*, the rest length moves by the excess and the steel stays bent \[[8](#ref-8)\]:
 
 ```math
 L_0 \leftarrow \mathrm{clamp}\!\Big(L_0 + \mathrm{sign}(e)\,\big(\lvert e \rvert - e_y\big),\; 0.25\,L_\text{orig},\; 1.8\,L_\text{orig}\Big)
@@ -2040,7 +2042,7 @@ The plastic work is the stretch energy the flow takes out of the spring (the yie
 
 #### What's in "contact, damping & solver"
 
-At 56 km/h into the rigid barrier, 30.5% of the Lexus's impact energy ends up in that channel. An instrumented copy of the solver followed every correction of every step to see where it goes. With Δ**x** a stage's correction to a node, its work splits exactly into force times movement and a loss of ½*m*(Δ**x**/Δ*t*)·Δ**v** from stopping the node within one step:
+At 56 km/h into the rigid barrier, 28.5% of the Lexus's impact energy ends up in that channel. The breakdown below was measured before the front was fitted to crash tests, when it was 30.5%; it hasn't been repeated. An instrumented copy of the solver followed every correction of every step to see where it goes. With Δ**x** a stage's correction to a node, its work splits exactly into force times movement and a loss of ½*m*(Δ**x**/Δ*t*)·Δ**v** from stopping the node within one step:
 
 | Where the energy goes | Share of the impact energy |
 |---|---|
@@ -2052,7 +2054,7 @@ At 56 km/h into the rigid barrier, 30.5% of the Lexus's impact energy ends up in
 | The time step itself (implicit integration) | 1.5% |
 | Friction the heat books don't count | about 0.6% |
 
-The biggest part is a force that resists crushing while the metal yields, much as real steel's strength rises with the rate of strain \[[18](#ref-18)\]. It is heat from bending metal, booked as damping. The share grows with speed (Lexus: 21% at 40 km/h, 40% at 100 km/h) because the damping and the stopped nodes do. The same measurement found plastic work that wasn't booked, 3.4% of the impact energy: the part of a spring's stretch above its yield point. It is now. Less damping would move more of the share into plastic work, but it would also change every crash's crush and pulse, so the damping stays as it is.
+The biggest part is a force that resists crushing while the metal yields, much as real steel's strength rises with the rate of strain \[[18](#ref-18)\]. It is heat from bending metal, booked as damping. The share grew with speed (Lexus: 21% at 40 km/h, 40% at 100 km/h) because the damping and the stopped nodes do. The same measurement found plastic work that wasn't booked, 3.4% of the impact energy: the part of a spring's stretch above its yield point. It is now. Less damping would move more of the share into plastic work, but it would also change every crash's crush and pulse, so the damping stays as it is.
 
 ### Contacts, friction and rigid bodies
 
@@ -2393,7 +2395,7 @@ The check runs the real modules in Node.
 - **Side impact:** the mild-steel B-pillar intrudes more than 15 cm and the hot-stamped one less, and the curtain airbag lowers HIC in the pole test.
 - **Whiplash:** a well-placed head restraint passes both criteria, a 10 cm backset doesn't, and T1 acceleration rises with speed.
 - **Restraints:** HIC falls from unbelted to plain belt to full restraints.
-- **Neck:** in all eleven cars at 40 and 90 km/h, head on and at 30°, with every mix of belt and airbag, the neck never pulls on the head with more than 20 kN. That bound catches numerical faults; it is not a load a neck survives.
+- **Neck:** in all eleven cars at 40 and 90 km/h, head on and at 30°, with every mix of belt and airbag, the neck never pulls on the head with more than 40 kN, and the largest load stays within 15% at half the time step. That catches numerical faults; it is not a load a neck survives.
 - **Steering wheel:** an unrestrained head that drops in behind the wheel isn't thrown back through it (under 200 g change per step).
 - **Pedestrian:** emergency braking avoids an adult at 25 mph and cuts a 37 mph impact by more than 40%, and the foam bumper lowers the leg's acceleration.
 - **Fire:** a 56 km/h Lexus barrier test vents steam but doesn't catch fire; a 100 km/h one does.
@@ -2402,9 +2404,9 @@ The check runs the real modules in Node.
 
 | Car | Crush | Peak (CFC 60) | HIC15 |
 |---|---|---|---|
-| Lab sedan | about 540 mm | 57 g | about 530 |
-| Lexus RX 350 | about 580 mm | 69 g | about 560 |
-| Ford Mustang GT500 | about 670 mm (long front overhang) | 36 g | about 310 |
+| Lab sedan | about 700 mm | 39 g | about 560 |
+| Lexus RX 350 | about 670 mm | 45 g | about 695 (limit 700) |
+| Ford Mustang GT500 | about 630 mm | 29 g | about 410 |
 
 The occupant runs in the check use the cabin's intrusion, as the app does.
 
@@ -2563,7 +2565,7 @@ blender -b -Y --factory-startup --python tools/build-rig.py -- tools/vehicles/os
 
 ## Limitations
 
-- **Not validated.** Numbers show trends between settings; they don't predict real injuries. Only one crash has been compared with real tests (56 km/h, full width, rigid barrier; Lexus, Mustang and Crown Victoria): 10 of 24 comparisons fall within the scatter of real tests and 14 don't. The front is too stiff at first touch, and the pulse swings more than a real one. See [docs/validation.md](docs/validation.md).
+- **Not validated.** Numbers show trends between settings; they don't predict real injuries. Only one crash has been compared with real tests (56 km/h, full width, rigid barrier; Lexus, Mustang and Crown Victoria): 19 of 24 comparisons fall within the scatter of real tests and 5 don't. The front's strength was fitted to these tests, so the agreement says little about other speeds, barriers or cars. See [docs/validation.md](docs/validation.md).
 - **Break limits are judgement calls**, tuned to plausible outcomes:
   - 30–56 km/h: lamps break, no panels or wheels come off;
   - 100 km/h: the bumper, hood, fenders and front wheels come off, depending on the car;
@@ -2582,8 +2584,8 @@ blender -b -Y --factory-startup --python tools/build-rig.py -- tools/vehicles/os
 - **The imported interiors are removed.** The app's own seat, wheel, airbag and dash are used, because the occupant model is built around them. The Lexus model has no engine, so a plain block stands in.
 - **Lab-only structure.** The overlap lab's weaker cabin corners and the side lab's door-ring steel and hollow cabin are used in those labs only. The barrier tests' cars keep their uniform safety cell.
 - **Simplified dummies and braking.**
-  - The 3D frontal dummy is a particle model with tuned joint springs, not a validated Hybrid III. Its arms follow its torso but don't pull on it. Its tibia index is probably on the low side: the shins don't bend under their own mass, and the toe pan moves back without tilting. With the force limiter working properly it scores harsher than the earlier 2D dummy did (HIC about 560 against 360 for the Lexus at 56 km/h). The 2D dummy's limiter let the belt reach about 8 kN.
-  - Without a belt or airbag, the 3D dummy's HIC can come out lower than with both (the SF90 at 40 and 56 km/h, the Civic and GT-R at 40): the steering wheel stops the chest and the head only skims the sloping windshield. So read HIC together with the chest and neck figures, which are nearly always worse unbelted. The dummy's neck is a rigid link that can't break, so in unbelted crashes at 80–90 km/h it carries up to 18 kN, several times what a real neck could.
+  - The 3D frontal dummy is a particle model with tuned joint springs, not a validated Hybrid III. Its arms follow its torso but don't pull on it. Its tibia index is probably on the low side: the shins don't bend under their own mass, and the toe pan moves back without tilting. With the force limiter working properly it scores harsher than the earlier 2D dummy did (HIC about 560 against 360 for the Lexus at 56 km/h, on the crash pulse of the time). The 2D dummy's limiter let the belt reach about 8 kN.
+  - Without a belt or airbag, the 3D dummy's HIC can come out lower than with both (the SF90, Ram, Civic and GT-R at 40 km/h): the steering wheel stops the chest and the head only skims the sloping windshield. So read HIC together with the chest and neck figures, which are nearly always worse unbelted. The dummy's neck is a rigid link that can't break, so in unbelted crashes at 80–90 km/h it carries up to 33 kN, many times what a real neck could.
   - The side-impact dummy works in one plane and leaves out the legs; in the side-impact lab it moves the 3D dummy segment by segment.
   - The whiplash seat is generic.
   - The pedestrian is a single 2D chain, so the arms and far leg only follow it in the 3D view.

@@ -35,9 +35,9 @@ const METRICS = [
 ];
 // the gaps where the model misses, as measured (the same units as the tolerance)
 const HELD = {
-  lexus: { peak: 42.4, P: 20.1, S: 27.1 },
-  mustang: { mean: -12.2, stop: 14.9, P: 19.2, S: 21.5 },
-  crownvic: { crush: -23.0, peak: 77.0, mean: -11.4, stop: 13.4, rebound: -7.2, P: 27.3, S: 43.2 },
+  lexus: { rebound: 3.6 },
+  mustang: { peak: -37.0, P: 15.9, S: 18.2 },
+  crownvic: { S: 16.8 },
 };
 const HOLD = 0.5;   // how far a held gap may move (the solver repeats exactly)
 

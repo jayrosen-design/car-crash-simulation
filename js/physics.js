@@ -73,6 +73,14 @@ const STIFFNESS = { soft: 0.6, standard: 1.0, stiff: 1.7 }; // front-structure s
 const K0 = 1.1e6;             // base spring stiffness (N/m)
 const EY = 0.0115;            // base yield strain (low, so little elastic springback)
 const ZETA = 0.08;            // structural damping ratio per constraint
+// The structure ahead of the firewall, the same for every car: fitted to three public 56 km/h
+// full-width barrier tests (docs/validation.md), one each of the Lexus, the Mustang and the Crown Victoria.
+const FRONT = {
+  k: 0.82,      // stiffness (and with it the crush force) of the rails, in base springs
+  nose: 0.07,   // share of it at the bumper face: cover, foam and crush cans give way first ...
+  len: 0.6,     // ... and the stiffness rises evenly to the full value over this length (m)
+  hard: 8,      // hardening: the yield strain grows by this times the plastic strain (folds stacking up)
+};
 const MIN_RATIO = 0.25, MAX_RATIO = 1.8; // plastic rest-length limits (crush bottoming)
 
 const MU_TIRE = 0.8, MU_ROLL = 0.015, MU_BODY = 0.5, MU_WALL = 0.3, MU_BRICK = 0.5, MU_GROUND = 0.6;
@@ -86,7 +94,7 @@ const MU_SLED = 0.03;   // tyres on the low-friction carrier of a pole test, sid
 // hood by 150 km/h; doors stay on in frontal impacts.
 const DAMAGE = { realistic: 1, dramatic: 0.3 };   // (a car's spec.partLimit { prefix: factor } can raise its own limits)
 const PART_RULES = [   // [name prefix, mass (kg), detach strain]
-  ['DEFORM_BumperF', 9, 0.165], ['DEFORM_BumperR', 7, 0.15], ['DEFORM_Hood', 15, 0.25], ['DEFORM_Fender', 4, 0.18],
+  ['DEFORM_BumperF', 9, 0.19], ['DEFORM_BumperR', 7, 0.15], ['DEFORM_Hood', 15, 0.25], ['DEFORM_Fender', 4, 0.18],
   ['DEFORM_DoorF', 24, 0.06], ['DEFORM_DoorR', 20, 0.06], ['DEFORM_Trunk', 14, 0.15], ['BREAKAWAY_Mirror', 1.5, 0.05],
 ];
 // Hoods, doors and trunk lids first swing on their hinges (see openPart): how far they open (degrees),
@@ -110,7 +118,7 @@ const HOLLOW_K = 0.12;
 // Front corners of the cabin (overlap lab only): the toe pan and hinge pillar behind each front
 // wheel, in the outer three node layers and the last `depth` metres before the firewall, are
 // sheet-metal structure rather than safety-cell core, so a wheel driven back can push them in.
-const FOOTWELL = { depth: 0.55, k: 1.1, ey: 1.0 };
+const FOOTWELL = { depth: 0.55, k: 1.25, ey: 1.0 };
 
 function buildCar(massKg, stiffKey, spec, structure) {
   const C = spec || CAR;
@@ -154,7 +162,7 @@ function buildCar(massKg, stiffKey, spec, structure) {
     [0, 1, 1], [0, 1, -1], [1, 1, 1], [1, 1, -1], [1, -1, 1], [1, -1, -1]];
   const s = STIFFNESS[stiffKey] || 1;
   const K = C.kScale === 1 ? K0 : K0 * C.kScale;
-  const ca = [], cb = [], c0 = [], ck = [], cey = [];
+  const ca = [], cb = [], c0 = [], ck = [], cey = [], chard = [], uNose = colX[nx - 1] - xMin;
   for (let a = 0; a < n; a++) {
     const i = ijk[3 * a], j = ijk[3 * a + 1], k = ijk[3 * a + 2];
     for (const o of OFF) {
@@ -164,14 +172,14 @@ function buildCar(massKg, stiffKey, spec, structure) {
       if (b < 0) continue;
       const dx = rest[3 * b] - rest[3 * a], dy = rest[3 * b + 1] - rest[3 * a + 1], dz = rest[3 * b + 2] - rest[3 * a + 2];
       const u = 0.5 * (rest[3 * a] + rest[3 * b]) - xMin;
-      let kf, ey;
+      let kf, ey, hard = 0;
       if (ghost[a] || ghost[b]) { kf = 0.15; ey = EY; }
-      else if (u >= C.firewallU) { kf = s * (C.frontK || 1); ey = EY; if (engine[a] && engine[b]) { kf *= 2.5; ey *= 2.5; } }   // frontK: a car's own crush-zone stiffness
+      else if (u >= C.firewallU) { kf = s * (C.frontK || 1) * FRONT.k * (FRONT.nose + (1 - FRONT.nose) * Math.min(1, (uNose - u) / FRONT.len)); ey = EY; hard = FRONT.hard; }   // frontK: a car's own crush-zone stiffness
       else if (u >= C.rearU) { kf = 2.5; ey = 2.4 * EY; }   // passenger safety cell
       else { kf = 1.5; ey = 1.2 * EY; }
       if (C.zoneK && !(ghost[a] || ghost[b])) {   // per-zone [stiffness, yield] factors of a non-car spec
         const z = u >= C.firewallU ? C.zoneK.front : u >= C.rearU ? C.zoneK.cell : C.zoneK.rear;
-        kf = z[0]; ey = z[1] * EY;
+        kf = z[0]; ey = z[1] * EY; hard = 0;
       }
       if (structure && structure.footwell && !(ghost[a] || ghost[b]) && u >= C.firewallU - FOOTWELL.depth && u < C.firewallU) {
         const k2 = ijk[3 * b + 2], j2 = ijk[3 * b + 1], outer = (q) => q <= 2 || q >= nz - 3;
@@ -182,7 +190,7 @@ function buildCar(massKg, stiffKey, spec, structure) {
         if (outer(k) && outer(k2) && j >= 1 && j2 >= 1) { const st = SIDE_STEEL[structure.steel] || SIDE_STEEL.mild; kf = st[0]; ey = st[1] * EY; }
         else if (o[2] !== 0 && j >= 1 && j2 >= 1 && j < C.cabin.topJ && j2 < C.cabin.topJ) { kf = HOLLOW_K; ey = EY; }
       }
-      ca.push(a); cb.push(b); c0.push(Math.sqrt(dx * dx + dy * dy + dz * dz)); ck.push(K * kf); cey.push(ey);
+      ca.push(a); cb.push(b); c0.push(Math.sqrt(dx * dx + dy * dy + dz * dz)); ck.push(K * kf); cey.push(ey); chard.push(hard);
     }
   }
 
@@ -213,7 +221,7 @@ function buildCar(massKg, stiffKey, spec, structure) {
 
   return {
     n, rest, ghost, mass, wheel, engine, ijk, grid, sx, sy, sz, colX, massKg, spec: C,
-    cons: { n: ca.length, a: Int32Array.from(ca), b: Int32Array.from(cb), len0: Float64Array.from(c0), k: Float64Array.from(ck), ey: Float64Array.from(cey) },
+    cons: { n: ca.length, a: Int32Array.from(ca), b: Int32Array.from(cb), len0: Float64Array.from(c0), k: Float64Array.from(ck), ey: Float64Array.from(cey), hard: Float64Array.from(chard) },
     groups,
     cabinRest: c,
     frontRestDist: meanX(groups.front) - c[0],
@@ -661,14 +669,14 @@ function createImpactSim(cfg) {
       }
     }
   }
-  let ca, cb, c0, ck, cey;
-  if (!multi) { const C = car.cons; ca = C.a; cb = C.b; c0 = C.len0; ck = C.k; cey = C.ey; }
+  let ca, cb, c0, ck, cey, chard;
+  if (!multi) { const C = car.cons; ca = C.a; cb = C.b; c0 = C.len0; ck = C.k; cey = C.ey; chard = C.hard; }
   else {
-    ca = new Int32Array(nc); cb = new Int32Array(nc); c0 = new Float64Array(nc); ck = new Float64Array(nc); cey = new Float64Array(nc);
+    ca = new Int32Array(nc); cb = new Int32Array(nc); c0 = new Float64Array(nc); ck = new Float64Array(nc); cey = new Float64Array(nc); chard = new Float64Array(nc);
     for (const U of units) {
       const C = U.car.cons;
       for (let c = 0; c < U.nc; c++) { ca[U.c0 + c] = C.a[c] + U.off; cb[U.c0 + c] = C.b[c] + U.off; }
-      c0.set(C.len0, U.c0); ck.set(C.k, U.c0); cey.set(C.ey, U.c0);
+      c0.set(C.len0, U.c0); ck.set(C.k, U.c0); cey.set(C.ey, U.c0); chard.set(C.hard, U.c0);
     }
   }
   const unitOfC = new Uint8Array(nc);
@@ -712,7 +720,7 @@ function createImpactSim(cfg) {
     springDt = dt;
     for (let j = 0, k = 0; j < nc; j++, k += 6) {
       const c = sOrder[j], wa = W[ca[c]], wb = W[cb[c]], gamma = damp[c] * comp[c] / dt;
-      SK[k] = rest[c]; SK[k + 1] = gamma; SK[k + 2] = (1 + gamma) * (wa + wb) + comp[c] / (dt * dt); SK[k + 3] = cey[c] * c0[c]; SK[k + 4] = wa; SK[k + 5] = wb;
+      SK[k] = rest[c]; SK[k + 1] = gamma; SK[k + 2] = (1 + gamma) * (wa + wb) + comp[c] / (dt * dt); SK[k + 3] = cey[c] * c0[c] * (1 + chard[c] * plastic[c]); SK[k + 4] = wa; SK[k + 5] = wb;
     }
   }
   // plastic yield of the spring in place j, stretched by el: its rest length moves by what is beyond the yield stretch
@@ -725,6 +733,7 @@ function createImpactSim(cfg) {
     flowed[c >> 5] |= 1 << (c & 31); flowW[c] = ck[c] * (Math.abs(el) - 0.5 * dr) * dr;   // the stretch energy the flow takes out of the spring
     plastic[c] += dr / c0[c];
     rest[c] = SK[6 * j] = nr;
+    if (chard[c]) SK[6 * j + 3] = cey[c] * c0[c] * (1 + chard[c] * plastic[c]);
   }
   // ... and its work, added up in the springs' own order (so that the sum is the same to the bit)
   function bookFlow() {
@@ -797,6 +806,11 @@ function createImpactSim(cfg) {
         const wt = wts.reduce((x, y) => x + y, 0);
         const set = new Set(nodes), anchors = [];
         for (let c = U.c0; c < U.c0 + U.nc; c++) if (set.has(ca[c]) && set.has(cb[c])) anchors.push(c);
+        if (rule[0] === 'DEFORM_BumperF') {   // the front bumper folds flat with the nose in any hard crash; what holds it are the rail ends just behind
+          const col = (a) => uc.ijk[3 * (a - U.off)], back = Math.min(...nodes.map(col));
+          anchors.length = 0;
+          for (let c = U.c0; c < U.c0 + U.nc; c++) if (!ghost[ca[c]] && !ghost[cb[c]] && Math.max(col(ca[c]), col(cb[c])) === back && Math.min(col(ca[c]), col(cb[c])) === back - 1) anchors.push(c);
+        }
         if (anchors.length < 4) for (let c = U.c0; c < U.c0 + U.nc; c++) if (set.has(ca[c]) !== set.has(cb[c])) anchors.push(c);
         parts.push({ name: p.name, unit: u, U, samples: p.samples, mass: rule[1], limit: rule[2] * udmg * ((sp.partLimit || {})[rule[0]] || 1), breakaway: p.name.startsWith('BREAKAWAY'), emb,
           nodes: Int32Array.from(nodes), share: Float64Array.from(wts.map(w => w / wt)), anchors: Int32Array.from(anchors), body: -1, t: -1 });
@@ -2864,7 +2878,7 @@ function createImpactSim(cfg) {
       solid: HONEYCOMB.solid, mainDepth: HONEYCOMB.main.depth, bumperDepth: HONEYCOMB.bumper.depth, mainStress: HONEYCOMB.main.stress, bumperStress: HONEYCOMB.bumper.stress,
       ijk: car.ijk, ny: spec.ny, nz: spec.nz } : null;
     try {
-      gpu = root.CrashGPU.lattice(cfg.gpu, { n, nc, X, V, W, floor: nodeFloor(), ghost, wheel: wheelNode, muRoll, unitOf, units: NU, ca, cb, rest, c0, comp, damp, cey, ck,
+      gpu = root.CrashGPU.lattice(cfg.gpu, { n, nc, X, V, W, floor: nodeFloor(), ghost, wheel: wheelNode, muRoll, unitOf, units: NU, ca, cb, rest, c0, comp, damp, cey, chard, ck,
         wall: wall ? { nb, center: wall.center, half: wall.half, mass: wall.mass, invI: wall.invI, bond: wall.bond, c: bc, q: bq, v: bv, w: bw, state: bstate, sleep: bsleep, held: held(),
           compliance: BOND_COMPLIANCE, bondFriction: BOND_FRICTION, sphereR: BRICK_SPHERE_R, wakeForce: WAKE_FORCE, muBrick: MU_BRICK, muGround: MU_GROUND } : null,
         r: spec.nodeRadius, obstacle, ground, honeycomb, G, MU_BODY, MU_WALL, MU_LAT: muLat, MU_CAR, MIN_RATIO, MAX_RATIO, MAX_SEPARATION, NODE_SEPARATION });

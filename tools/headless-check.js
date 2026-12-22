@@ -191,7 +191,7 @@ for (const key of Veh.keys.filter(k => k !== 'lab')) {
     if (sc.expect === 'keeps' && res.debris.length) problems.push('parts came off in a realistic 56 km/h test');
     if (sc.expect === 'heavy' && (!parts.length || !bursts.some(b => b.key[0] === 'F'))) problems.push('no panel off or no front tyre burst at 150 km/h');
     if (sc.expect === 'dramatic' && (res.debris.length < 3 || !panes.length)) problems.push('fewer than 3 parts off or no pane broken (Dramatic, 100 km/h)');
-    if (sc.plausible && (m.maxCrush < 0.3 || m.maxCrush > 0.8 || m.peakDecelG < 25 || m.peakDecelG > 80)) problems.push('crush or peak deceleration outside 300-800 mm / 25-80 g');
+    if (sc.plausible && (m.maxCrush < 0.3 || m.maxCrush > 0.9 || m.peakDecelG < 25 || m.peakDecelG > 80)) problems.push('crush or peak deceleration outside 300-900 mm / 25-80 g');
     const o = Occ.simulate(res.pulse, { belt: true, airbag: true, interior: V.interior, cabin: Phys.cabinInput(res, 0) }), q = o.metrics;
     if (hasNaN(o.headAx) || !Number.isFinite(q.hic15)) problems.push('NaN in occupant');
     const e0 = m.energyInitial, eEnd = res.frames.energy[res.frames.energy.length - 1], pct = (v) => (100 * v / e0).toFixed(1) + '%';
@@ -391,11 +391,17 @@ if (want('lab-wheel')) {
   }
   labCheck('wheel', ok, out.join('; '));
 }
+function halfStep(pulse) {   // the same pulse on twice as many samples
+  const n = 2 * pulse.n - 1, out = Object.assign({}, pulse, { dt: pulse.dt / 2, n, i0: 2 * pulse.i0 });
+  for (const k in pulse) if (pulse[k].length === pulse.n) out[k] = Float64Array.from({ length: n }, (_, i) => (pulse[k][i >> 1] + pulse[k][(i + 1) >> 1]) / 2);
+  return out;
+}
 for (const key of Veh.keys) {   // (one scenario a car, so the processes share them)
   if (!want('lab-neck-' + key)) continue;
   // the neck's pull on the head in the slowest and hardest crashes, head on and at 30 degrees, with every mix
-  // of belt and airbag. The bound marks a numerical fault (those reached 30-400 kN); it is not a load a
-  // neck survives: this one is a rigid link that cannot break
+  // of belt and airbag. A numerical fault shows as a load that changes with the time step (those reached
+  // 30-400 kN), so the largest is run again at half the step. The bound is not a load a neck survives: this
+  // one is a rigid link that cannot break
   const V = Veh.get(key), top = { kN: 0 };
   for (const kmh of [40, 90]) for (const angle of [0, 30]) {
     const res = crash(V, { kmh, angle, damage: 'realistic' }, { duration: 0.2 }), cabin = Phys.cabinInput(res, 0);
@@ -403,11 +409,12 @@ for (const key of Veh.keys) {   // (one scenario a car, so the processes share t
       const o = Occ.simulate(res.pulse, { belt, airbag, interior: V.interior, cabin });
       for (let i = 0; i < o.n; i++) {
         const kN = Math.hypot(o.neckFx[i], o.neckFz[i]) / 1000;
-        if (kN > top.kN || !Number.isFinite(kN)) Object.assign(top, { kN, run: `${kmh} km/h at ${angle} degrees, ${belt ? 'belt' : 'no belt'}, ${airbag ? 'airbag' : 'no airbag'}` });
+        if (kN > top.kN || !Number.isFinite(kN)) Object.assign(top, { kN, again: () => Occ.simulate(halfStep(res.pulse), { belt, airbag, interior: V.interior, cabin }), run: `${kmh} km/h at ${angle} degrees, ${belt ? 'belt' : 'no belt'}, ${airbag ? 'airbag' : 'no airbag'}` });
       }
     }
   }
-  labCheck('neck-' + key, top.kN < 20, `largest neck force ${top.kN.toFixed(1)} kN (under 20): ${top.run}`);
+  const h = top.again(), half = h.neckFx.reduce((m, x, i) => Math.max(m, Math.hypot(x, h.neckFz[i]) / 1000), 0);
+  labCheck('neck-' + key, top.kN < 40 && Math.abs(half / top.kN - 1) < 0.15, `largest neck force ${top.kN.toFixed(1)} kN (under 40), ${half.toFixed(1)} at half the time step (within 15%): ${top.run}`);
 }
 if (Veh.specs.lexus && want('lab-restraint')) {
   const V = Veh.get('lexus'), res = crash(V, { kmh: 56, damage: 'realistic' });

@@ -256,7 +256,7 @@ function physicsPage() {
     </ol>
   </nav>
   <article class="doc">
-<div class="note"><strong>About the numbers</strong> Car Crash Simulation is an independent project for demonstration and teaching. Its physics follows real crash-test practice, but it isn't a validated model. Compared with public 56&nbsp;km/h barrier tests of three of its cars, 10 of 24 measures fall within the scatter of the real tests; the hits are too hard at first and two of the three peaks are too high. Use it to compare settings and see trends, not to predict real-world injuries.</div>
+<div class="note"><strong>About the numbers</strong> Car Crash Simulation is an independent project for demonstration and teaching. Its physics follows real crash-test practice, but it isn't a validated model. Compared with public 56&nbsp;km/h barrier tests of three of its cars, 19 of 24 measures fall within the scatter of the real tests; one peak is too low, and the front was fitted to those same tests. Use it to compare settings and see trends, not to predict real-world injuries.</div>
 ${parts.join('\n')}
   </article>
 </div>`;

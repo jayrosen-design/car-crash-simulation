@@ -146,9 +146,9 @@ armoured, turning on the spot); its six wheels turn with the left and right "tra
 
 ### 6.4 Crashes
 - **Road cars:** the lattice crash solver, in both games. Two per-car settings tune it where a model
-  needs them: `frontK` stiffens the crush zone ahead of the firewall (the Supra, GT-R, Corvette, SF90 and
-  Crown Victoria), and `partLimit` raises a part's break-off strain (the GT-R's and SF90's front
-  bumpers). Neither is set on the Lexus or Mustang, so their crashes don't change.
+  needs them: `frontK` stiffens the crush zone ahead of the firewall (the Supra, Corvette, SF90 and
+  Ram), and `partLimit` raises a part's break-off strain (the 350Z's front bumper). Neither is set on the Lexus, Mustang or Crown Victoria: the front they share is fitted
+  to crash tests of those three ([validation](validation.md)).
 - **Bike:** a rigid break-up (the Destruction pile-up's rigid-body solver), simulated at once and played
   back by the slow-motion crash camera.
 - **Armoured car:** a moving solver box against the car it hits, or straight into the pile-up against

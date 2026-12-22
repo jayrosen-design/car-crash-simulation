@@ -72,7 +72,7 @@ const CrashGPU = (() => {
   const STEP = 'struct Step { dt: f32, idx: u32, p0: u32, p1: u32, roll: array<vec4<f32>, 4> };\n@group(1) @binding(0) var<uniform> S: Step;\n';
   const store = (bindings) => bindings.map(([name, type, rw], i) => `@group(0) @binding(${i}) var<storage, ${rw ? 'read_write' : 'read'}> ${name}: ${type};`).join('\n') + '\n';
 
-  const CON = 'struct Con { a: u32, b: u32, c0: f32, comp: f32, damp: f32, cey: f32, ck: f32, pad: f32 };\n';
+  const CON = 'struct Con { a: u32, b: u32, c0: f32, comp: f32, damp: f32, cey: f32, ck: f32, hard: f32 };\n';
 
   // The kernels, for this simulation's set-up (obstacle, honeycomb, several cars)
   function shaders(d) {
@@ -113,7 +113,7 @@ fn spring(c: u32, off: u32) {
   ${A}[b3] = nb.x; ${A}[b3 + 1u] = nb.y; ${A}[b3 + 2u] = nb.z;
   // plastic yield: the rest length follows the stretch beyond the yield strain
   let el = len + ws * dl - r0;
-  let lim = k.cey * k.c0;
+  let lim = k.cey * k.c0 * (1.0 + k.hard * plastic[c]);
   if (el > lim || el < -lim) {
     let nr = clamp(r0 + select(el + lim, el - lim, el > 0.0), MIN_RATIO * k.c0, MAX_RATIO * k.c0);
     let dr = abs(nr - r0);
@@ -824,7 +824,7 @@ fn gap(A: Body, C: Body, k: Bond) -> vec3<f32> { let e = A.d.xyz + rotd(A.q, k.r
 
   /* d: { n, nc, X, V, W (inverse masses), floor (ground height per node: the tyre radius for wheel
    *      nodes), ghost, wheel (0/1 per node), muRoll, unitOf, units (count), ca, cb, rest, c0, comp,
-   *      damp, cey, ck, r (node radius), G, MU_BODY, MU_WALL, MU_LAT, MU_CAR, MIN_RATIO, MAX_RATIO,
+   *      damp, cey, chard, ck, r (node radius), G, MU_BODY, MU_WALL, MU_LAT, MU_CAR, MIN_RATIO, MAX_RATIO,
    *      MAX_SEPARATION, NODE_SEPARATION,
    *      obstacle: { kind: 'rigid' (height, halfWidth) | 'offset' (side, zEdge, width, height,
    *                  edgeRadius) | 'pole' (x, z, r, height) | 'world' (shapes: physics.js buildWorld's,
@@ -960,7 +960,7 @@ fn gap(A: Body, C: Body, k: Bond) -> vec3<f32> { let e = A.d.xyz + rotd(A.q, k.r
     for (let j = 0; j < nc; j++) {
       const c = C.order[j], o = 8 * j;
       cu[o] = d.ca[c]; cu[o + 1] = d.cb[c];
-      cf[o + 2] = d.c0[c]; cf[o + 3] = d.comp[c]; cf[o + 4] = d.damp[c]; cf[o + 5] = d.cey[c]; cf[o + 6] = d.ck[c];
+      cf[o + 2] = d.c0[c]; cf[o + 3] = d.comp[c]; cf[o + 4] = d.damp[c]; cf[o + 5] = d.cey[c]; cf[o + 6] = d.ck[c]; cf[o + 7] = d.chard[c];
       restS[j] = d.rest[c];
     }
     B.C = buf(32 * nc, SU | CD); B.rest = buf(4 * nc, SU | CD | CS); B.plastic = buf(4 * nc, SU | CD | CS); B.wp = buf(4 * nc, SU | CD | CS);
