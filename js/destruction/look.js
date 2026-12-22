@@ -7,19 +7,21 @@
  * - the bus, the box truck and the gas tanker: one instanced set each (one draw call per material),
  *   painted per instance; the truck's cab and the tanker's tractor are the cabover semi's model
  *   (models/semi.glb.js, when it's loaded), the rest built from boxes and cylinders;
- * - dents: every instanced vehicle (and the Race renderer's instanced cars) gets per-instance crush
+ * - dents: every instanced vehicle (and the Race renderer's instanced cars) is bent by its wreck's cage
  *   amounts (front, rear, left, right, roof) and a scorch, applied in the vertex and fragment
  *   shaders: the end that hit something is squashed back, a side pushed in, a roof flattened;
  * - the junction's dressing: the gas station's canopy and kiosk, neon signs, light pools under the
  *   street lights, the traffic lights' lamps, steam from the manholes, the pickups;
  * - headlights and tail lights on the traffic;
- * - explosions: a fireball, a column of smoke, a shockwave over the ground, a flash, embers and
- *   blackened bits flying, a scorch mark left behind, and a shake of the camera;
+ * - explosions: a flash, a fireball that burns out into a column of smoke, dust driven out along the
+ *   ground, a shockwave, burning bits thrown clear trailing smoke, embers, a scorch mark left behind,
+ *   and a shake of the camera;
+ * - marks: rubber and gouges on the road; puff: smoke off sliding tyres and dust (CrashFire.puffs);
  * - burning wrecks: flames and smoke that follow each wreck;
  * - a few point lights (a fixed pool, so no shader is rebuilt when a fire starts) given to the
  *   brightest fires and blasts;
- * - bloom: the glow of the fire, sparks and neon (the simulator's selective bloom, scene.js), off
- *   on touch screens.
+ * - bloom: the glow of the fire, sparks and neon (the finishing pass, post.js), off on
+ *   touch screens.
  * Every effect is a function of time since it started (seeded per particle), as in fire.js.
  *
  * Uses window.THREE, FX (fx.js) and CrashFire's sprites (fire.js).
@@ -36,40 +38,52 @@ const DestructionLook = (() => {
   const rnd = (i, k) => { let h = Math.imul(i ^ 0x9e3779b9, 0x85ebca6b) ^ Math.imul(k + 0x27d4eb2f, 0xc2b2ae35); h ^= h >>> 15; h = Math.imul(h, 0x2c1b3c6d); h ^= h >>> 12; return (h >>> 0) / 4294967296; };
 
   // ---------------------------------------------------------------- dents (a shader patch)
-  // instance attributes dentA (front, rear, left, right crush 0..1) and dentB (roof, burnt, -, -);
-  // uniforms: the model's box (centre, half sizes) in its own coordinates
-  function dentPatch(mat, centre, half, name) {
-    const prev = mat.onBeforeCompile;
+  // a wreck's cage (wrecks.js: offsets on a grid of points over its box) is a row of the texture
+  // uCage; instance attribute dent: that row + 1 (0: none), and how burnt it is (0..1); uniforms: the
+  // model's box (centre, half sizes) in its own coordinates
+  const CAGE = DestructionWrecks.CAGE, CAGE_N = CAGE[0] * CAGE[1] * CAGE[2], CAGE_ROWS = 128;
+  function dentPatch(mat, centre, half, cage) {
+    const prev = mat.onBeforeCompile, was = mat.customProgramCacheKey();
     mat.onBeforeCompile = (sh, r) => {
       if (prev) prev(sh, r);
-      sh.uniforms.uDentC = { value: new T.Vector3(...centre) }; sh.uniforms.uDentH = { value: new T.Vector3(...half) };
+      sh.uniforms.uDentC = { value: new T.Vector3(...centre) }; sh.uniforms.uDentH = { value: new T.Vector3(...half) }; sh.uniforms.uCage = { value: cage };
       sh.vertexShader = sh.vertexShader.replace('#include <common>', `#include <common>
-attribute vec4 dentA; attribute vec4 dentB; uniform vec3 uDentC; uniform vec3 uDentH; varying float vBurnt; varying float vCrush;`)
-        .replace('#include <begin_vertex>', `#include <begin_vertex>
-{
-  vec3 q = (transformed - uDentC) / uDentH;
-  float wob = sin(transformed.x * 7.1 + transformed.y * 5.3) * sin(transformed.z * 6.7 - transformed.x * 3.1);
-  float fr = dentA.x * smoothstep(0.25, 1.0, q.x), re = dentA.y * smoothstep(0.25, 1.0, -q.x);
-  float le = dentA.z * smoothstep(0.15, 1.0, -q.z), ri = dentA.w * smoothstep(0.15, 1.0, q.z), ro = dentB.x * smoothstep(0.05, 1.0, q.y);
-  transformed.x -= (fr - re) * uDentH.x * 0.34;
-  transformed.z += (le - ri) * uDentH.z * 0.42;
-  transformed.y -= ro * uDentH.y * 0.42 + (fr + re) * uDentH.y * 0.12 * max(q.y, 0.0);
-  transformed += 0.07 * wob * (fr + re + le + ri + ro) * normal;
-  vBurnt = dentB.y; vCrush = clamp(fr + re + le + ri + ro, 0.0, 1.0);
-}`);
+attribute vec2 dent; uniform vec3 uDentC; uniform vec3 uDentH; uniform sampler2D uCage; varying float vBurnt; varying float vCrush;
+vec3 cagePt(ivec3 p) { return texelFetch(uCage, ivec2((p.x * ${CAGE[1]} + p.y) * ${CAGE[2]} + p.z, int(dent.x) - 1), 0).xyz; }`)
+        .replace('#include <beginnormal_vertex>', `#include <beginnormal_vertex>
+vec3 dentOff = vec3(0.0);
+vBurnt = dent.y; vCrush = 0.0;
+if (dent.x > 0.5) {
+  vec3 cell = 2.0 * uDentH / vec3(${CAGE.map(n => (n - 1).toFixed(1)).join(', ')});
+  vec3 g = clamp((position - uDentC + uDentH) / (2.0 * uDentH), 0.0, 1.0) * vec3(${CAGE.map(n => (n - 1).toFixed(1)).join(', ')});
+  ivec3 c = min(ivec3(g), ivec3(${CAGE.map(n => n - 2).join(', ')}));
+  vec3 f = g - vec3(c);
+  vec3 a0 = cagePt(c), a1 = cagePt(c + ivec3(1, 0, 0)), a2 = cagePt(c + ivec3(0, 1, 0)), a3 = cagePt(c + ivec3(1, 1, 0));
+  vec3 a4 = cagePt(c + ivec3(0, 0, 1)), a5 = cagePt(c + ivec3(1, 0, 1)), a6 = cagePt(c + ivec3(0, 1, 1)), a7 = cagePt(c + ivec3(1, 1, 1));
+  vec3 y0 = mix(mix(a0, a1, f.x), mix(a2, a3, f.x), f.y), y1 = mix(mix(a4, a5, f.x), mix(a6, a7, f.x), f.y);
+  dentOff = mix(y0, y1, f.z);
+  // the bent surface's normal, from the offset's slope along each axis
+  vec3 gx = vec3(1.0, 0.0, 0.0) + mix(mix(a1 - a0, a3 - a2, f.y), mix(a5 - a4, a7 - a6, f.y), f.z) / cell.x;
+  vec3 gy = vec3(0.0, 1.0, 0.0) + mix(mix(a2 - a0, a3 - a1, f.x), mix(a6 - a4, a7 - a5, f.x), f.z) / cell.y;
+  vec3 gz = vec3(0.0, 0.0, 1.0) + (y1 - y0) / cell.z;
+  vec3 bent = objectNormal.x * cross(gy, gz) + objectNormal.y * cross(gz, gx) + objectNormal.z * cross(gx, gy);
+  if (dot(bent, bent) > 1e-6) objectNormal = normalize(bent);
+  vCrush = clamp(length(dentOff) * 2.5, 0.0, 1.0);
+  // creased metal
+  dentOff += 0.06 * vCrush * sin(position.x * 7.1 + position.y * 5.3) * sin(position.z * 6.7 - position.x * 3.1) * normal;
+}`)
+        .replace('#include <begin_vertex>', '#include <begin_vertex>\ntransformed += dentOff;');
       sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vBurnt; varying float vCrush;')
         .replace('#include <color_fragment>', `#include <color_fragment>
 diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.045, 0.04, 0.035), clamp(vBurnt, 0.0, 0.92));
 diffuseColor.rgb *= 1.0 - 0.25 * vCrush;`)
         .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix(roughnessFactor, 0.95, clamp(vBurnt, 0.0, 1.0));');
     };
-    mat.customProgramCacheKey = () => 'dent:' + name + ':' + (mat.type || '');
+    mat.customProgramCacheKey = () => 'dent:' + was;   // (the same code for every car: one shader, not one per material)
     mat.needsUpdate = true;
   }
   function addDentAttrs(geo, count) {
-    if (geo.attributes.dentA) return;
-    geo.setAttribute('dentA', new T.InstancedBufferAttribute(new Float32Array(4 * count), 4).setUsage(T.DynamicDrawUsage));
-    geo.setAttribute('dentB', new T.InstancedBufferAttribute(new Float32Array(4 * count), 4).setUsage(T.DynamicDrawUsage));
+    if (!geo.attributes.dent) geo.setAttribute('dent', new T.InstancedBufferAttribute(new Float32Array(2 * count), 2).setUsage(T.DynamicDrawUsage));
   }
 
   // ---------------------------------------------------------------- the heavy vehicles' meshes
@@ -79,7 +93,8 @@ diffuseColor.rgb *= 1.0 - 0.25 * vCrush;`)
   const SEMI_CAB = 3.1;   // the semi's cab and sleeper, from its front (m)
   function heavyParts(key, H, semi) {
     const L = H.length, W = H.width, parts = { paint: [], white: [], glass: [], dark: [], metal: [], tank: [], head: [], tail: [], sign: [], tyre: [] };
-    const box = (k, w, h, d, x, y, z) => { const g = new T.BoxGeometry(w, h, d); g.translate(x, y, z); parts[k].push(g); };
+    const seg = (v) => Math.max(1, Math.round(v / 0.6));   // (points enough for a dent to show)
+    const box = (k, w, h, d, x, y, z) => { const g = new T.BoxGeometry(w, h, d, seg(w), seg(h), seg(d)); g.translate(x, y, z); parts[k].push(g); };
     const wheel = (x, z, r) => { const g = new T.CylinderGeometry(r, r, 0.32, 16); g.rotateX(Math.PI / 2); g.translate(x, r, z); parts.tyre.push(g); };
     const axles = (xs, r) => { for (const x of xs) for (const z of [-(W / 2 - 0.2), W / 2 - 0.2]) wheel(x, z, r); };
     const lamps = (xf, yH, yT) => {
@@ -181,7 +196,8 @@ diffuseColor.rgb *= 1.0 - 0.25 * vCrush;`)
     const t = new T.CanvasTexture(c); t.colorSpace = T.SRGBColorSpace; t.anisotropy = 4;
     return t;
   }
-  const radial = (stops) => canvasTex(128, 128, (g, w, h) => { const gr = g.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, w / 2); for (const [p, c] of stops) gr.addColorStop(p, c); g.fillStyle = gr; g.fillRect(0, 0, w, h); });
+  // (no mipmaps: these lie on the road, and at a flat angle a mipmap is one flat colour, with a hard edge)
+  const radial = (stops) => { const t = canvasTex(128, 128, (g, w, h) => { const gr = g.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, w / 2); for (const [p, c] of stops) gr.addColorStop(p, c); g.fillStyle = gr; g.fillRect(0, 0, w, h); }); t.generateMipmaps = false; t.minFilter = T.LinearFilter; return t; };
   function neonTex(text, color) {
     return canvasTex(512, 128, (g, w, h) => {
       g.font = 'italic 800 84px "Barlow Condensed", "Arial Narrow", Arial, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
@@ -197,6 +213,21 @@ diffuseColor.rgb *= 1.0 - 0.25 * vCrush;`)
     const touch = !!opts.touch;
     const group = new T.Group(); scene.add(group);
 
+    // ------------------------------------------------ the wrecks' cages: a row of the texture each
+    const cageData = new Float32Array(4 * CAGE_N * CAGE_ROWS), cageTex = new T.DataTexture(cageData, CAGE_N, CAGE_ROWS, T.RGBAFormat, T.FloatType);
+    const cageRows = new Array(CAGE_ROWS).fill(null);
+    let cageUsed = 0;
+    // the row of this frame's next cage (written only if it isn't there already) + 1; 0: not dented
+    function cageRow(cage) {
+      if (!cage || cageUsed >= CAGE_ROWS) return 0;
+      const r = cageUsed++;
+      if (cageRows[r] !== cage) {
+        for (let a = 0, o = 4 * CAGE_N * r; a < CAGE_N; a++, o += 4) { cageData[o] = cage[3 * a]; cageData[o + 1] = cage[3 * a + 1]; cageData[o + 2] = cage[3 * a + 2]; }
+        cageRows[r] = cage; cageTex.needsUpdate = true;
+      }
+      return r + 1;
+    }
+
     // ------------------------------------------------ heavy vehicles: instanced sets
     const heavy = {};
     function prepareHeavy(specs, capacity, semi) {
@@ -208,7 +239,7 @@ diffuseColor.rgb *= 1.0 - 0.25 * vCrush;`)
           const g = window.mergeGeometries(list.map(x => x.index ? x.toNonIndexed() : x).map(x => { for (const k of Object.keys(x.attributes)) if (k !== 'position' && k !== 'normal' && k !== 'uv') x.deleteAttribute(k); if (!x.attributes.uv) x.setAttribute('uv', new T.Float32BufferAttribute(new Float32Array(2 * x.attributes.position.count), 2)); return x; }));
           addDentAttrs(g, capacity);
           const m = mats[mk].clone();
-          if (mk !== 'head' && mk !== 'tail' && mk !== 'sign') dentPatch(m, [0, H.height / 2, 0], [H.length / 2, H.height / 2, H.width / 2], key + mk);
+          if (mk !== 'head' && mk !== 'tail' && mk !== 'sign') dentPatch(m, [0, H.height / 2, 0], [H.length / 2, H.height / 2, H.width / 2], cageTex);
           const im = new T.InstancedMesh(g, m, capacity);
           im.castShadow = mk !== 'glass'; im.receiveShadow = true; im.frustumCulled = false; im.count = 0;
           im.instanceMatrix.setUsage(T.DynamicDrawUsage);
@@ -227,48 +258,50 @@ diffuseColor.rgb *= 1.0 - 0.25 * vCrush;`)
         const set = R.carMeshes[key], S = specs[key], Hh = S.height || 1.5;
         if (!set) continue;
         const cap = set.body[0].instanceMatrix.count;
-        for (const im of set.body) { addDentAttrs(im.geometry, cap); im.userData.occluder = true; if (im.material.userData.cls !== 'glass') dentPatch(im.material, [S.xMin + S.length / 2, Hh / 2, 0], [S.length / 2, Hh / 2, S.width / 2], key + im.material.uuid.slice(0, 4)); }
+        for (const im of set.body) { addDentAttrs(im.geometry, cap); im.userData.occluder = true; if (im.material.userData.cls !== 'glass') dentPatch(im.material, [S.xMin + S.length / 2, Hh / 2, 0], [S.length / 2, Hh / 2, S.width / 2], cageTex); }
         for (const im of set.wheelMeshes) im.userData.occluder = true;
         carDent[key] = set.body.map(im => im.geometry);
       }
     }
     const C = new T.Color();
     function setDents(geos, i, d) {
-      for (const g of geos) {
-        const A = g.attributes.dentA, B = g.attributes.dentB;
-        A.array[4 * i] = d[0]; A.array[4 * i + 1] = d[1]; A.array[4 * i + 2] = d[2]; A.array[4 * i + 3] = d[3];
-        B.array[4 * i] = d[4]; B.array[4 * i + 1] = d[5] || 0;
-      }
+      const row = d ? cageRow(d.cage) : 0, burnt = d ? d.burnt : 0;
+      for (const g of geos) { const A = g.attributes.dent.array; A[2 * i] = row; A[2 * i + 1] = burnt; }
     }
-    // draw heavy vehicle i of `key` with matrix M (origin: its middle on the ground); dents [f, r, l, rt, roof, burnt]
+    // draw heavy vehicle i of `key` with matrix M (origin: its middle on the ground); dents: null, or
+    // { cage (wrecks.js), burnt (0..1) }
     function drawHeavy(key, i, M, paint, dents) {
       const set = heavy[key];
       if (!set) return;
       for (const im of set.meshes) im.setMatrixAt(i, M);
       if (paint !== undefined) set.paint.setColorAt(i, C.setHex(paint));
-      setDents(set.geos, i, dents || ZERO);
+      setDents(set.geos, i, dents);
       set.used = Math.max(set.used, i + 1);
     }
-    const ZERO = [0, 0, 0, 0, 0, 0];
-    const dentCar = (key, i, dents) => { if (carDent[key]) setDents(carDent[key], i, dents || ZERO); };
+    const dentCar = (key, i, dents) => { if (carDent[key]) setDents(carDent[key], i, dents); };
     function endHeavy() {
       for (const key in heavy) {
         const set = heavy[key];
         for (const im of set.meshes) { im.count = set.used; im.instanceMatrix.needsUpdate = true; }
         if (set.paint.instanceColor) set.paint.instanceColor.needsUpdate = true;
-        for (const g of set.geos) { g.attributes.dentA.needsUpdate = true; g.attributes.dentB.needsUpdate = true; }
+        for (const g of set.geos) g.attributes.dent.needsUpdate = true;
         set.used = 0;
       }
-      for (const key in carDent) for (const g of carDent[key]) { g.attributes.dentA.needsUpdate = true; g.attributes.dentB.needsUpdate = true; }
+      for (const key in carDent) for (const g of carDent[key]) g.attributes.dent.needsUpdate = true;
+      cageUsed = 0;
     }
 
     // ------------------------------------------------ glow (bloom) sources and sprites
     const puffFlame = CrashFire.puffTexture('flame'), puffSmoke = CrashFire.puffTexture('smoke');
     const glowTex = radial([[0, 'rgba(255,255,255,1)'], [0.25, 'rgba(255,255,255,0.55)'], [1, 'rgba(255,255,255,0)']]);
-    const smoke = CrashFire.sprites(scene, touch ? 900 : 1800, false, puffSmoke, 5);
-    const flames = CrashFire.sprites(scene, touch ? 900 : 1800, true, puffFlame, 7, 0.6);
-    const glows = CrashFire.sprites(scene, 600, true, glowTex, 8, 0.9);        // headlights, the flash, pickups
-    const embers = new FX.Particles(scene, touch ? 1200 : 2500);
+    const smoke = CrashFire.sprites(scene, touch ? 900 : 2400, false, puffSmoke, 5, 0.5);
+    const flames = CrashFire.sprites(scene, touch ? 900 : 1800, true, puffFlame, 7, 0.3);
+    const glows = CrashFire.sprites(scene, 600, true, glowTex, 8, 0.6, { plain: true });        // headlights, the flash, pickups
+    const embers = new FX.Particles(scene, touch ? 1200 : 2500, { ground: (x, z) => level.groundAt(x, z).h });
+    const marks = new FX.Marks(scene, touch ? 1200 : 4000, 512);
+    const TINT = { day: [1, 0.98, 0.95], dusk: [0.74, 0.62, 0.6], night: [0.4, 0.42, 0.5] }[level.look] || [1, 1, 1];
+    const loose = CrashFire.puffs(touch ? 300 : 700, TINT), puff = loose.add, { DUST } = CrashFire;
+    let detail = 1;   // how much of each effect to make (0 to 1): the game sets it by the picture's quality
 
     // ------------------------------------------------ lights: a fixed pool
     const pool = [];
@@ -315,16 +348,7 @@ diffuseColor.rgb *= 1.0 - 0.25 * vCrush;`)
         const g = m.clone(); g.material = new T.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, opacity: 0.8 }); g.layers.set(3); group.add(g);
       }
     }
-    // pools of light under the street lights (one instanced decal)
-    {
-      const lamps = level.props.filter(p => p.type === 'lamp');
-      const tex = radial([[0, 'rgba(255,214,150,0.55)'], [0.5, 'rgba(255,190,120,0.2)'], [1, 'rgba(255,170,100,0)']]);
-      const g = new T.PlaneGeometry(1, 1); g.rotateX(-Math.PI / 2);
-      const im = new T.InstancedMesh(g, new T.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, blending: T.AdditiveBlending, polygonOffset: true, polygonOffsetFactor: -4 }), lamps.length);
-      const M = new T.Matrix4();
-      lamps.forEach((p, i) => { const off = 2.1, x = p.x + Math.cos(p.h) * off, z = p.z + Math.sin(p.h) * off; M.makeScale(13, 1, 13).setPosition(x, level.terrain(x, z) + 0.05, z); im.setMatrixAt(i, M); });
-      im.renderOrder = 2; group.add(im);
-    }
+    RaceRender.buildLampPools(group, level);
     // manholes that steam
     const vents = [[-3.5, -40], [4, 30], [-30, 5.5], [60, -6]].map(([x, z], i) => ({ x, z, seed: 300 + i }));
 
@@ -354,16 +378,24 @@ diffuseColor.rgb *= 1.0 - 0.25 * vCrush;`)
     for (let i = 0; i < 8; i++) { const g = new T.RingGeometry(0.82, 1, 72); g.rotateX(-Math.PI / 2); const m = new T.Mesh(g, ringMat.clone()); m.visible = false; m.layers.set(2); group.add(m); rings.push(m); }
     function blast(x, y, z, r, size) {
       const seed = blasts.length * 7 + 13;
-      blasts.push({ x, y, z, r, size, t0: now, seed });
+      blasts.push({ x, y, z, r, size, t0: now, seed, floor: level.terrain(x, z) });
       // scorch on the ground (kept), embers and blackened bits flying now
       const s = new T.Mesh(new T.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), new T.MeshBasicMaterial({ map: scorchTex, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -5 }));
       const sc = Math.max(3, r * 0.45); s.scale.set(sc, 1, sc); s.position.set(x, level.terrain(x, z) + 0.06, z); s.renderOrder = 3; group.add(s); scorches.push(s);
       embers.spawn(x, y + 0.5, z, Math.round(70 * size), 'ember', [0, 1.2, 0]);
       embers.spawn(x, y + 0.5, z, Math.round(36 * size), 'debris', [0, 1.4, 0]);
-      embers.spawn(x, y + 0.5, z, Math.round(40 * size), 'spark', [0, 1, 0]);
+      embers.spawn(x, y + 0.5, z, Math.round(120 * size), 'spark', [0, 1, 0]);
       const ring = rings.find(m => !m.visible) || rings[0];
       ring.visible = true; ring.userData = { t0: now, r, x, z, y: level.terrain(x, z) + 0.15 };
       shake(Math.min(1.6, size * 1.4), x, y, z);
+    }
+
+    // dust and smoke thrown out by a hit (size: about 1 for a hard one)
+    function dust(x, y, z, size, vx = 0, vz = 0) {
+      for (let i = Math.round(16 * size * detail); i > 0; i--) {
+        const a = Math.random() * 6.283, v = (1.5 + 4.5 * Math.random()) * size;
+        puff(DUST, x + (Math.random() - 0.5), y + 0.4 * Math.random(), z + (Math.random() - 0.5), Math.cos(a) * v + vx * 0.3, 0.5 + 2 * Math.random(), Math.sin(a) * v + vz * 0.3, (0.5 + 0.7 * Math.random()) * Math.min(1.4, size + 0.3), 1.2 + 1.3 * Math.random(), 0.5 + 0.14 * Math.random(), 0.4);
+      }
     }
 
     // ------------------------------------------------ camera shake
@@ -375,6 +407,14 @@ diffuseColor.rgb *= 1.0 - 0.25 * vCrush;`)
     }
     const wob = (t, ph) => (Math.sin(2 * Math.PI * 13 * t + ph) + 0.6 * Math.sin(2 * Math.PI * 21 * t + 2.1 * ph) + 0.35 * Math.sin(2 * Math.PI * 37 * t + 3.7 * ph)) / 1.95;
 
+    /* a burning bit thrown out of blast b: where it is a s after (on the ground once it has landed) */
+    const BIT = [0, 0, 0];
+    function bitAt(b, i, a) {
+      const th = rnd(i, b.seed + 31) * 6.283, v = (6 + 12 * rnd(i, b.seed + 32)) * (0.5 + 0.6 * b.size), up = (7 + 9 * rnd(i, b.seed + 33)) * (0.5 + 0.6 * b.size);
+      const land = (up + Math.sqrt(up * up + 19.62 * Math.max(0, b.y + 0.4 - b.floor))) / 9.81, t = Math.min(a, land);
+      BIT[0] = b.x + Math.cos(th) * v * t; BIT[2] = b.z + Math.sin(th) * v * t; BIT[1] = Math.max(b.floor + 0.1, b.y + 0.5 + up * t - 4.905 * t * t);
+      return BIT;
+    }
     /* every frame. dt: s of game time; fires: [{ x, y, z, level 0..1, size (m), seed }];
      * lights: (brightest first, given the pool) ; traffic: [{ x, z, y, h, len, wid, heavy }] for
      * headlights; pickups taken: a Set of indices */
@@ -387,30 +427,51 @@ diffuseColor.rgb *= 1.0 - 0.25 * vCrush;`)
         const a = now - b.t0, k = b.size;
         if (a > 12) continue;
         // the flash
-        if (a < 0.25) { const f = 1 - a / 0.25; glows.add(b.x, b.y + 1, b.z, 6 * k * (1 + a * 3), 0, 1, 0.85, 0.55, 0.6 * f); lightsWanted.push([b.x, b.y + 2, b.z, 300 * k * f + 80 * k, 0xffb070]); }
-        // the fireball: puffs flung out, slowing, rising, cooling
-        const n = Math.round(26 + 34 * k);
+        if (a < 0.25) { const f = 1 - a / 0.25; glows.add(b.x, b.y + 1, b.z, 5 * k * (1 + a * 3), 0, 1, 0.8, 0.5, 0.4 * f); lightsWanted.push([b.x, b.y + 2, b.z, 180 * k * f + 80 * k, 0xffb070]); }
+        // the fireball: puffs flung out, slowing, rising, burning out from their edges in
+        const n = Math.round((14 + 17 * k) * detail);
         for (let i = 0; i < n; i++) {
-          const life = 0.9 + 0.8 * rnd(i, b.seed);
+          const life = 0.7 + 0.7 * rnd(i, b.seed);
           if (a > life) continue;
           const t = a / life, th = rnd(i, b.seed + 1) * 6.283, ph = Math.acos(2 * rnd(i, b.seed + 2) - 1) * 0.6, sp = (5 + 9 * rnd(i, b.seed + 3)) * (0.6 + 0.5 * k);
           const dist = sp * (1 - Math.exp(-a * 3.2)) / 3.2;
           const x = b.x + Math.sin(ph) * Math.cos(th) * dist, z = b.z + Math.sin(ph) * Math.sin(th) * dist, y = b.y + 0.5 + Math.cos(ph) * dist * 0.8 + a * a * 2.2;
-          const s = (1.4 + 2.2 * rnd(i, b.seed + 4)) * (0.7 + 0.6 * k) * (0.5 + 1.3 * Math.min(1, a * 2.5));
+          const s = (1.6 + 2.4 * rnd(i, b.seed + 4)) * (0.7 + 0.6 * k) * (0.5 + 1.3 * Math.min(1, a * 2.5));
           // (a hot yellow core for an instant, then orange and red: many of them add up, so each is faint)
-          const cr = 1, cg = t < 0.1 ? 0.75 : t < 0.5 ? 0.62 - (t - 0.1) * 0.9 : 0.26 - (t - 0.5) * 0.3, cb = t < 0.1 ? 0.35 : Math.max(0.02, 0.16 - t * 0.3);
-          flames.add(x, y, z, s, rnd(i, b.seed + 5) * 6.28 + a, cr, Math.max(0.06, cg), cb, Math.pow(1 - t, 1.4) * 0.5);
+          const cg = t < 0.1 ? 0.72 : t < 0.5 ? 0.52 - (t - 0.1) * 0.7 : 0.24 - (t - 0.5) * 0.3, cb = t < 0.1 ? 0.35 : Math.max(0.02, 0.14 - t * 0.3);
+          flames.add(x, y, z, s, rnd(i, b.seed + 5) * 6.28 + a * 0.6, 1, Math.max(0.06, cg), cb, Math.pow(1 - t, 1.3) * 0.5, i & 3);
         }
-        if (a < 1.2) lightsWanted.push([b.x, b.y + 3, b.z, 160 * k * (1 - a / 1.2), 0xff7a2e]);
-        // the smoke column: dark, rising, spreading, for about 8 s
-        const m = Math.round(16 + 26 * k);
+        if (a < 1.6) lightsWanted.push([b.x, b.y + 3, b.z, 160 * k * (1 - a / 1.6), 0xff7a2e]);
+        // the smoke: thrown out with the fire, still burning inside, then a dark column that rises and
+        // spreads for about 8 s
+        const m = Math.round((19 + 27 * k) * detail);
         for (let i = 0; i < m; i++) {
-          const tb = 0.15 + 1.6 * rnd(i, b.seed + 9), age = a - tb, life = 6 + 3 * rnd(i, b.seed + 10);
+          const first = i % 3 === 0, tb = first ? 0.03 : 0.1 + 1.6 * rnd(i, b.seed + 9), age = a - tb, life = (first ? 2.2 : 5.5) + 2.5 * rnd(i, b.seed + 10);
           if (age < 0 || age > life) continue;
-          const t = age / life, r1 = rnd(i, b.seed + 11), r2 = rnd(i, b.seed + 12);
-          const x = b.x + (r1 - 0.5) * 3 * k + age * 0.9, z = b.z + (r2 - 0.5) * 3 * k + age * 0.4, y = b.y + 1.5 + age * (2.2 + 1.5 * r2) * (1 - 0.3 * t);
-          const g = 0.07 + 0.1 * t;
-          smoke.add(x, y, z, (2 + 3 * r1) * (0.6 + 0.6 * k) * (1 + t * 2.5), r2 * 6.28 + age * 0.2, g, g * 0.95, g * 0.92, 0.6 * Math.sin(Math.PI * Math.min(1, t * 1.15 + 0.04)));
+          const t = age / life, r1 = rnd(i, b.seed + 11), r2 = rnd(i, b.seed + 12), th = r1 * 6.283, out = (first ? 2.6 : 1) * (0.5 + r2) * 2 * k * (1 - Math.exp(-age * 2.4));
+          const x = b.x + Math.cos(th) * out + age * 0.9, z = b.z + Math.sin(th) * out + age * 0.4, y = b.y + (first ? 0.8 : 1.4) + age * (2 + 1.7 * rnd(i, b.seed + 13)) * (1 - 0.3 * t) + (first ? r2 * out * 0.7 : 0);
+          const g = 0.07 + 0.1 * t, hot = Math.max(0, 1.15 - age * (first ? 1.1 : 1.5) - tb * 0.45);
+          smoke.add(x, y, z, (2 + 2.6 * r2) * (0.6 + 0.6 * k) * (0.55 + 0.45 * Math.min(1, age * 4) + t * 2.2), r2 * 6.28 + age * 0.15 * (r1 - 0.5), g * TINT[0], g * 0.95 * TINT[1], g * 0.92 * TINT[2], 0.8 * Math.min(1, age * 12) * Math.pow(1 - t, 0.8), i & 3, hot);
+        }
+        // dust driven out along the ground
+        const nd = a < 2.4 ? Math.round((14 + 20 * k) * detail) : 0;
+        for (let i = 0; i < nd; i++) {
+          const life = 1.2 + 1.2 * rnd(i, b.seed + 21);
+          if (a > life) continue;
+          const t = a / life, th = (i + rnd(i, b.seed + 22)) / nd * 6.283, d = b.r * (0.35 + 0.35 * rnd(i, b.seed + 23)) * (1 - Math.exp(-a * 3.5)), g = 0.5;
+          smoke.add(b.x + Math.cos(th) * d, b.floor + 0.5 + a * 0.5, b.z + Math.sin(th) * d, (1.2 + 1.2 * rnd(i, b.seed + 24)) * (0.6 + 0.5 * k) * (1 + 1.8 * t), th * 3, g * TINT[0], g * 0.92 * TINT[1], g * 0.82 * TINT[2], 0.42 * Math.min(1, a * 10) * (1 - t), i & 3);
+        }
+        // burning bits thrown clear, each trailing smoke
+        const nb = a < 3.2 ? Math.round((4 + 9 * k) * detail) : 0;
+        for (let i = 0; i < nb; i++) {
+          const burn = 1 - a / (1.8 + 1.3 * rnd(i, b.seed + 34));
+          for (let j = 0; j < 9; j++) {
+            const at = a - j * 0.055;
+            if (at < 0.02) break;
+            const q = bitAt(b, i, at), o = j / 9;
+            if (j < 4 && burn > 0) flames.add(q[0], q[1] + j * 0.04, q[2], (0.75 - 0.4 * o) * (0.6 + 0.4 * k), i + j, 1, 0.6 - 0.5 * o, 0.2 - 0.2 * o, 0.75 * Math.min(1, burn * 2) * (1 - o), (i + j) & 3);
+            if (j > 1 && a < 2.4) smoke.add(q[0], q[1] + j * 0.06, q[2], 0.45 + 1.1 * o, i * 2 + j, 0.12, 0.11, 0.11, 0.42 * (1 - o) * (1 - a / 2.4), (i + j) & 3, j < 4 ? 0.4 : 0);
+          }
         }
       }
       // the shockwave rings
@@ -425,14 +486,15 @@ diffuseColor.rgb *= 1.0 - 0.25 * vCrush;`)
       for (const f of fires) {
         const L = f.level, w = f.size, sd = f.seed;
         // flames: a continuous stream (birth n / rate), each a short life
-        const rate = 46, life = 0.65;
+        const rate = 46 * Math.max(0.5, detail), life = 0.65;
         for (let n = Math.floor((now - life) * rate); n <= Math.floor(now * rate); n++) {
           const tb = n / rate, age = now - tb;
           if (age < 0 || age > life || rnd(n, sd) > 0.35 + 0.65 * L) continue;
           const a = age / life, r1 = rnd(n, sd + 1), r2 = rnd(n, sd + 2), r3 = rnd(n, sd + 3);
           const x = f.x + (r1 - 0.5) * w + age * 0.5, z = f.z + (r2 - 0.5) * w * 0.6 + age * 0.25, y = f.y + age * (1.4 + r3) * (0.7 + 0.5 * L);
           const s = (0.55 + 0.7 * r3) * (0.6 + 0.6 * L) * (w / 1.6) * (a < 0.25 ? 0.6 + 1.6 * a : 1.0 - 0.7 * (a - 0.25));
-          flames.add(x, y, z, s, r1 * 6.28 + age * 2, 1, Math.max(0.1, 0.75 - a * 0.8), Math.max(0, 0.3 - a), (a < 0.1 ? a / 0.1 : 1 - (a - 0.1) / 0.9) * 0.7 * (0.5 + 0.5 * L));
+          flames.add(x, y, z, s, r1 * 6.28 + age * 2, 1, Math.max(0.1, 0.75 - a * 0.8), Math.max(0, 0.3 - a), (a < 0.1 ? a / 0.1 : 1 - (a - 0.1) / 0.9) * 0.62 * (0.5 + 0.5 * L), n & 3);
+          if (r1 > 0.97 && age < dt) embers.jet(x, y + 0.4, z, 1, 'ember', 0.7, 2.6, 0.3, 1.2);
         }
         const rs = 9, lifeS = 4.5;
         for (let n = Math.floor((now - lifeS) * rs); n <= Math.floor(now * rs); n++) {
@@ -440,7 +502,7 @@ diffuseColor.rgb *= 1.0 - 0.25 * vCrush;`)
           if (age < 0 || age > lifeS) continue;
           const a = age / lifeS, r1 = rnd(n, sd + 21), r2 = rnd(n, sd + 22);
           const g = 0.06 + 0.08 * a;
-          smoke.add(f.x + (r1 - 0.5) * w + age * 0.8, f.y + 1 + age * (1.6 + r2), f.z + (r2 - 0.5) * w + age * 0.35, (0.9 + 0.6 * r1) * (w / 1.6) * (1 + a * 3), r2 * 6.28, g, g, g, 0.5 * Math.sin(Math.PI * Math.min(1, a * 1.1 + 0.05)) * (0.4 + 0.6 * L));
+          smoke.add(f.x + (r1 - 0.5) * w + age * 0.8, f.y + 1 + age * (1.6 + r2), f.z + (r2 - 0.5) * w + age * 0.35, (0.9 + 0.6 * r1) * (w / 1.6) * (1 + a * 3), r2 * 6.28, g, g, g, 0.65 * Math.sin(Math.PI * Math.min(1, a * 1.1 + 0.05)) * (0.4 + 0.6 * L), n & 3, Math.max(0, 0.6 - age * 1.2) * L);
         }
         lightsWanted.push([f.x, f.y + 1.2, f.z, 25 * L * (w / 1.6) * (0.8 + 0.2 * Math.sin(now * 17 + sd)), 0xff7a2e]);
       }
@@ -450,7 +512,7 @@ diffuseColor.rgb *= 1.0 - 0.25 * vCrush;`)
         for (let n = Math.floor((now - lifeS) * rs); n <= Math.floor(now * rs); n++) {
           const age = now - n / rs; if (age < 0 || age > lifeS) continue;
           const a = age / lifeS, r1 = rnd(n, v.seed), r2 = rnd(n, v.seed + 1);
-          smoke.add(v.x + (r1 - 0.5) * 0.6 + age * 0.5, level.terrain(v.x, v.z) + 0.2 + age * 0.7, v.z + (r2 - 0.5) * 0.6 + age * 0.2, 0.8 + a * 2.5, r2 * 6.28, 0.75, 0.74, 0.78, 0.16 * Math.sin(Math.PI * a));
+          smoke.add(v.x + (r1 - 0.5) * 0.6 + age * 0.5, level.terrain(v.x, v.z) + 0.2 + age * 0.7, v.z + (r2 - 0.5) * 0.6 + age * 0.2, 0.8 + a * 2.5, r2 * 6.28, 0.75 * TINT[0], 0.74 * TINT[1], 0.78 * TINT[2], 0.24 * Math.sin(Math.PI * a), n & 3);
         }
       }
       // headlights and tail lights
@@ -469,6 +531,7 @@ diffuseColor.rgb *= 1.0 - 0.25 * vCrush;`)
         g.position.y = level.groundAt(p.x, p.z).h + p.y + 0.15 * Math.sin(now * 3 + i);
         glows.add(g.position.x, g.position.y, g.position.z, 3.4, 0, p.kind === 'cash' ? 0.4 : 0.6, p.kind === 'cash' ? 1 : 0.5, p.kind === 'cash' ? 0.5 : 1, 0.35);
       });
+      loose.step(dt, smoke, flames);
       smoke.end(); flames.end(); glows.end();
       embers.update(dt);
       embers.setScale(renderer.domElement.height / (2 * Math.tan(camera.fov * Math.PI / 360)));
@@ -497,16 +560,15 @@ diffuseColor.rgb *= 1.0 - 0.25 * vCrush;`)
         shaken = true;
       }
       FX.listen(camera.position, camera.getWorldDirection(new T.Vector3()), camera.up);
-      renderer.setRenderTarget(null);
-      renderer.render(scene, camera);
-      if (useBloom) R.renderBloom();
+      R.render(useBloom);   // the scene once: into the finishing pass, or straight to the page without it
       if (shaken) { camera.rotateZ(-shk.roll); camera.position.sub(shk.off); camera.updateMatrixWorld(); }
     }
 
     // once at load: every effect drawn (some drivers compile a shader only at its first draw)
     function warm() {
       const was = now;
-      blast(camera.position.x + 30, 1, camera.position.z, 10, 0.5);
+      blast(camera.position.x + 30, 1, camera.position.z, 10, 0.5); embers.spawn(camera.position.x + 30, 1, camera.position.z, 4, 'dust');
+      marks.lay(0, camera.position.x, 0, camera.position.z, 0.2, 1); marks.lay(0, camera.position.x + 1, 0, camera.position.z, 0.2, 1);
       update(0.05, [{ x: camera.position.x + 30, y: 1, z: camera.position.z, level: 1, size: 1.6, seed: 1 }], [{ x: 0, z: 0, y: 0, h: 0, len: 4.8, wid: 1.9 }], new Set());
       const culled = [];
       scene.traverse((o) => { if (o.frustumCulled && (o.isMesh || o.isPoints)) { o.frustumCulled = false; culled.push(o); } });
@@ -515,8 +577,10 @@ diffuseColor.rgb *= 1.0 - 0.25 * vCrush;`)
       for (const o of culled) o.frustumCulled = true;
       reset(); now = was;
     }
-    // back to the start of an attempt
-    function reset() {
+    // back to the start of an attempt (keep: for its replay, the marks on the road stay)
+    function reset(keep) {
+      if (!keep) marks.clear();
+      loose.clear();
       blasts.length = 0;
       for (const s of scorches) { group.remove(s); s.geometry.dispose(); s.material.dispose(); }
       scorches.length = 0;
@@ -526,7 +590,7 @@ diffuseColor.rgb *= 1.0 - 0.25 * vCrush;`)
       shk.amp = 0;
     }
 
-    return { prepareHeavy, patchCars, drawHeavy, dentCar, endHeavy, blast, shake, update, render, warm, reset, embers, pool, heavy, get now() { return now; } };
+    return { prepareHeavy, patchCars, drawHeavy, dentCar, endHeavy, blast, shake, update, render, warm, reset, embers, marks, puff, dust, pool, heavy, get detail() { return detail; }, set detail(d) { detail = embers.detail = d; }, get now() { return now; } };
   }
 
   return { create, DUSK, PAINTS, BUS_PAINTS };

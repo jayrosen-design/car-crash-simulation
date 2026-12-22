@@ -19,27 +19,44 @@
     for (const k of ['speed', 'angle']) if (q.get(k) && Number.isFinite(+q.get(k))) s[k] = +q.get(k);
     return s;
   })();
-  let CAR = Veh.get(preset.vehicle && Veh.specs[preset.vehicle] ? preset.vehicle : Veh.defaultKey), AX = Phys.axles(CAR), vehicleReady = false;
+  // the garage's other road cars (js/garage.js), whose models load when they are picked
+  const MORE = CrashGarage.LIST.filter(v => v.type === 'car' && !Veh.specs[v.key]);
+  const startKey = preset.vehicle && (Veh.specs[preset.vehicle] || MORE.some(v => v.key === preset.vehicle)) ? preset.vehicle : Veh.defaultKey;
+  let CAR = Veh.get(Veh.specs[startKey] ? startKey : Veh.defaultKey), AX = Phys.axles(CAR), vehicleReady = false;
   const cfg = { vehicle: CAR.key, damage: 'realistic', speed: 56, angle: 0, mass: 'standard', stiffness: 'standard', barrier: 'rigid', wallStrength: 'standard', belt: true, airbag: true, solver: 'cpu' };
   let gpuDevice = null;   // WebGPU device for the GPU solver (gpu-lattice.js), once asked for
   let state = 'setup', approach = null, sim = null, result = null, occ = null, inj = null, play = null, braked = false, events = [];
   let cine = null;   // bullet-time, shake and structural sound of the replay (cinematic.js)
   let liveBricks = null, toastTimer = 0, charts = [];
+  let shown = null, baseline = null;   // the results on screen and the run kept to compare with: { label, rows: name -> number, lines: each chart's main line }
   const rad = (d) => d * Math.PI / 180;
 
   Scene3D.init($('#view'));
+  const quality = Quality.create({ apply: Scene3D.setQuality });   // the picture gets simpler if the frame rate drops
   $('#loading').remove();
   const fireFx = CrashFire.Effects(Scene3D.scene);
   let hazards = [];   // steam or fire after the crash (CrashFire.assess)
-  for (const b of $$('.seg[data-name=vehicle] button')) { b.disabled = !Veh.specs[b.dataset.v]; b.classList.toggle('on', b.dataset.v === cfg.vehicle); }
+  for (const b of $$('.seg[data-name=vehicle] button')) b.disabled = !Veh.specs[b.dataset.v];
+  for (const v of MORE) $('#more-cars').add(new Option(`${v.lattice.short} (${v.kind.toLowerCase()})`, v.key));
+  $('#more-cars').addEventListener('change', (e) => { if (e.target.value && state === 'setup') chooseVehicle(e.target.value); });
 
-  // Vehicle switch: the model is parsed once (a second or so), then kept.
+  // Vehicle switch: the model is fetched (the garage's other cars) and parsed once (a second or so), then kept.
   async function chooseVehicle(key) {
     cfg.vehicle = key;
-    CAR = Veh.get(key); AX = Phys.axles(CAR);
+    for (const b of $$('.seg[data-name=vehicle] button')) b.classList.toggle('on', b.dataset.v === key);
+    const more = $('#more-cars'); more.value = MORE.some(v => v.key === key) ? key : ''; more.classList.toggle('on', !!more.value);
     vehicleReady = false;
     $('#btn-run').disabled = true;
     $('#veh-status').textContent = key === 'lab' ? '' : 'Loading model…';
+    try { await Veh.load(key); } catch (err) {   // e.g. a copy of Simulator.html on its own, without models/
+      console.warn(err.message);
+      if (cfg.vehicle !== key) return;
+      toast(`Could not load the ${CrashGarage.get(key).name} (${err.message}). Back to the ${CAR.short}.`);
+      chooseVehicle(CAR.key);
+      return;
+    }
+    if (cfg.vehicle !== key) return;
+    CAR = Veh.get(key); AX = Phys.axles(CAR);
     const fmt = (v) => v.toLocaleString(undefined, { maximumFractionDigits: 0 }) + ' kg';
     for (const k of ['light', 'standard', 'heavy']) $('#mass-' + k).textContent = fmt(massOf(k));
     const cr = CAR.credit;
@@ -54,7 +71,7 @@
       previewSetup(true);
     } catch (err) {
       console.error(err);
-      $('#veh-status').textContent = 'Could not load the model';
+      $('#veh-status').textContent = 'Could not load: choose it again';
       toast('Could not load the ' + CAR.short + ' model: ' + err.message);
     }
   }
@@ -77,10 +94,10 @@
   for (const seg of $$('.seg[data-name]')) {
     seg.addEventListener('click', (e) => {
       const b = e.target.closest('button'); if (!b || b.disabled) return;
-      seg.querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b));
       const name = seg.dataset.name;
-      if (name === 'camera') { setCamera(b.dataset.v); return; }
       if (name === 'vehicle') { if (state === 'setup') chooseVehicle(b.dataset.v); return; }
+      seg.querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b));
+      if (name === 'camera') { setCamera(b.dataset.v); return; }
       cfg[name] = b.dataset.v;
       if (name === 'barrier') $('#scenario').value = '?preset=' + cfg.barrier;   // the Simulation menu follows
       if (name === 'solver' && cfg.solver === 'gpu') startGPU();
@@ -90,7 +107,10 @@
   // The GPU solver: the device is asked for when it is chosen; without one, back to the CPU.
   function startGPU() {
     if (gpuDevice) return;
-    CrashGPU.init().then((g) => { gpuDevice = g; previewSetup(false); }, (err) => {
+    CrashGPU.init().then((g) => {
+      gpuDevice = g; previewSetup(false);
+      g.device.lost.then(() => { gpuDevice = null; previewSetup(false); });   // asked for again on the next run
+    }, (err) => {
       cfg.solver = 'cpu';
       $$('.seg[data-name=solver] button').forEach(x => { x.classList.toggle('on', x.dataset.v === 'cpu'); if (x.dataset.v === 'gpu') x.disabled = true; });
       toast(`The GPU solver isn't available here: ${err.message}.`);
@@ -118,8 +138,7 @@
     if (cfg.barrier === 'brick') notes.push('Brick wall is a breakable demo mode: injury numbers are not comparable to rigid-barrier tests.');
     $('#setup-note').hidden = !notes.length;
     $('#setup-note').textContent = notes.join(' ');
-    const hint = cfg.solver === 'gpu' ? (cfg.barrier !== 'rigid' ? 'The GPU solver handles the rigid barrier only: this run will use the CPU.'
-      : gpuDevice ? `On ${gpuDevice.name}. Parts stay on and tyres don't burst. At this lattice size it is slower than the CPU; it pays off on finer lattices.` : 'Asking the browser for the GPU…') : '';
+    const hint = cfg.solver === 'gpu' ? (gpuDevice ? `On ${gpuDevice.name}. At this lattice size it is slower than the CPU; it pays off on finer lattices.` : 'Waiting for the GPU…') : '';
     $('#solver-hint').hidden = !hint; $('#solver-hint').textContent = hint;
     if (state !== 'setup') return;
     const a = approachFor(), pose = a.pose();
@@ -155,6 +174,7 @@
 
   $('#btn-run').addEventListener('click', () => {
     if (!vehicleReady) return;
+    if (cfg.solver === 'gpu') startGPU();
     FX.initAudio(); FX.engineStart();
     approach = approachFor(); braked = false;
     Scene3D.particles.clear();
@@ -172,7 +192,9 @@
     else if (state === 'impact') { sim.cancel(); sim = null; toast('Impact computation cancelled.'); toSetup(); }
   });
   $('#btn-reset').addEventListener('click', toSetup);
+  let abortTimer = 0;   // back to the setup, a moment after a test stopped short
   function toSetup() {
+    clearTimeout(abortTimer);
     FX.engineStop();
     approach = null; sim = null; result = null; occ = null; play = null;
     charts.forEach(c => c.destroy()); charts = [];
@@ -212,7 +234,7 @@
       if (approach.gap() <= startGap) { beginImpact(); return; }
       if (braked && s.v <= 0) {
         toast(`Stopped ${approach.gap().toFixed(1)} m short of the barrier. Test aborted.`);
-        setTimeout(toSetup, 1200);
+        abortTimer = setTimeout(toSetup, 1200);
         approach = null;
         return;
       }
@@ -232,8 +254,8 @@
   function beginImpact() {
     FX.engineStop();
     const s = approach.state;
-    const gpu = cfg.solver === 'gpu' && cfg.barrier === 'rigid' ? gpuDevice : null;
-    sim = Phys.createImpactSim({ vehicle: CAR, damage: cfg.damage, massKg: MASS[cfg.mass], stiffness: cfg.stiffness, barrier: cfg.barrier, wallStrength: cfg.wallStrength, pose: approach.pose(), speed: s.v, yawRate: s.yawRate, gpu });
+    const gpu = cfg.solver === 'gpu' ? gpuDevice : null;
+    sim = CrashWorker.createImpactSim({ vehicle: CAR, damage: cfg.damage, massKg: MASS[cfg.mass], stiffness: cfg.stiffness, barrier: cfg.barrier, wallStrength: cfg.wallStrength, pose: approach.pose(), speed: s.v, yawRate: s.yawRate, gpu });
     liveBricks = sim.nb ? new Float32Array(7 * sim.nb) : null;
     const p = approach.pose();
     Scene3D.setPath(rad(cfg.angle), approach.distance, false);
@@ -285,12 +307,28 @@
     inj = injurySeries(occ);
     events = result.events.concat(occ.events).sort((a, b) => a.t - b.t);
     cine = Cinematic.fromCrash(result, events);
-    buildResults();
-    buildCharts();
+    shown = { label: runLabel(belt, airbag), rows: {}, lines: [] };
+    showRun();
     if (play) resetEventCursor();
   }
+  function showRun() { buildResults(); buildCharts(); buildBaseline(); }
   $('#pb-belt').addEventListener('change', () => runOccupant($('#pb-belt').checked, $('#pb-bag').checked));
   $('#pb-bag').addEventListener('change', () => runOccupant($('#pb-belt').checked, $('#pb-bag').checked));
+
+  // ---------------------------------------------------------------- comparing with a baseline run
+  function runLabel(belt, airbag) {
+    const m = result.metrics, wall = result.barrier === 'brick' ? `${cfg.wallStrength} brick wall` : 'rigid barrier';
+    return `${CAR.short}, ${massOf(cfg.mass).toLocaleString()} kg, ${(m.impactSpeed * 3.6).toFixed(1)} km/h, ${wall}${cfg.angle ? `, ${cfg.angle}°` : ''}, ${cfg.stiffness} stiffness, ${result.damage} damage, ${belt ? 'belt' : 'no belt'}, ${airbag ? 'airbag' : 'no airbag'}`;
+  }
+  const compared = () => baseline && baseline !== shown ? baseline : null;
+  function buildBaseline() {
+    $('#btn-base-clear').hidden = !baseline;
+    $('#base-text').textContent = !baseline ? 'Compares later runs with this one.'
+      : baseline === shown ? 'This run is the baseline. Change a setting or run a new test to compare.'
+      : `Baseline (dashed lines): ${baseline.label}.`;
+  }
+  $('#btn-base').addEventListener('click', () => { baseline = shown; showRun(); });
+  $('#btn-base-clear').addEventListener('click', () => { baseline = null; showRun(); $('#btn-base').focus(); });
 
   // Running injury ratios for the dummy heatmap (value so far / limit).
   function injurySeries(o) {
@@ -333,6 +371,13 @@
       st.textContent = (r >= 1 ? '✕ Exceeds limit' : r >= 0.8 ? '! Near limit' : '✓ Within limit') + ` (${limit.toLocaleString()}${unit})`;
       el.append(meter, st);
     }
+    const key = name.replace(/ \(.*/, ''), was = compared() && compared().rows[key];   // (the leg and shin in a name can differ)
+    shown.rows[key] = +value.toFixed(digits);
+    if (was != null) {
+      const d = shown.rows[key] - was, st = document.createElement('span'); st.className = 'status muted';
+      st.textContent = `Baseline ${was.toFixed(digits)}${unit}: ` + (d ? `${d > 0 ? '+' : '−'}${Math.abs(d).toFixed(digits)}${unit}${was > 0 ? ` (${d > 0 ? '+' : '−'}${Math.abs(d / was * 100).toFixed(0)}%)` : ''}` : 'no change');
+      el.append(st);
+    }
     container.appendChild(el);
   }
   function buildResults() {
@@ -346,6 +391,7 @@
     metricRow(oc, 'Neck tension', q.neckTension / 1000, ' kN', L.neckTension / 1000, 2);
     metricRow(oc, 'Neck compression', q.neckCompression / 1000, ' kN', L.neckCompression / 1000, 2);
     metricRow(oc, `Femur force (${q.femurSide || 'either'} leg)`, q.femur / 1000, ' kN', L.femur / 1000, 2);
+    metricRow(oc, `Tibia index (${q.tibiaSide || 'either'} shin${q.tibiaEnd ? ', ' + q.tibiaEnd : ''})`, q.tibiaIndex, '', L.tibiaIndex, 2);
     const vc = $('#res-vehicle'); vc.innerHTML = '';
     metricRow(vc, 'Impact speed', m.impactSpeed * 3.6, ' km/h', null, 1);
     metricRow(vc, 'Speed change (Δv)', m.deltaV * 3.6, ' km/h', null, 1);
@@ -361,15 +407,16 @@
     if (result.barrier === 'brick') notes.push('Brick-wall mode: the wall breaks and absorbs energy, so these numbers are not comparable to rigid-barrier tests.');
     if (occ.airbag && occ.tFire < 0) notes.push('The airbag did not fire: the crash stayed below the firing threshold (2 m/s speed change within 45 ms).');
     if (!result.contact) notes.push('The car did not reach the barrier.');
+    const REAR = { lexus: 'tailgate', civic: 'tailgate', trx: 'tailgate', supra: 'tailgate', z350: 'tailgate', corvette: 'tailgate', sf90: 'engine cover' };
     const NAMES = { BumperF: 'front bumper', BumperR: 'rear bumper', Hood: 'hood', FenderL: 'left fender', FenderR: 'right fender', DoorFL: 'left front door', DoorFR: 'right front door',
-      DoorRL: 'left rear door', DoorRR: 'right rear door', Trunk: CAR.key === 'lexus' ? 'tailgate' : 'trunk lid', MirrorL: 'left mirror', MirrorR: 'right mirror' };
+      DoorRL: 'left rear door', DoorRR: 'right rear door', Trunk: REAR[CAR.key] || 'trunk lid', MirrorL: 'left mirror', MirrorR: 'right mirror' };
     const WHEELS = { FL: 'left front wheel', FR: 'right front wheel', RL: 'left rear wheel', RR: 'right rear wheel' };
-    const lost = (result.debris || []).map(d => d.kind === 'wheel' ? WHEELS[d.key] : NAMES[d.name.replace(/^(DEFORM_|BREAKAWAY_)/, '')] || d.name);
+    const lost = (result.debris || []).map(d => d.kind === 'wheel' ? WHEELS[d.key] : (NAMES[d.name.replace(/^(DEFORM_|BREAKAWAY_)/, '')] || d.name) + (d.free === null ? ' (still on its hinges)' : ''));
     const panes = (result.glass || []).filter(g => g.t >= 0 && !g.lamp && !g.laminated).length, ws = (result.glass || []).some(g => g.t >= 0 && g.laminated);
     const bursts = (result.bursts || []).filter(b => b.t >= 0).length;
-    if (CAR.parts) notes.push(`Damage (${result.damage}): ${lost.length ? 'came off: ' + lost.join(', ') : 'no parts came off'}; ${panes} window${panes === 1 ? '' : 's'} shattered${ws ? ', windshield cracked' : ''}; ${bursts} tyre${bursts === 1 ? '' : 's'} burst.`);
+    if (CAR.parts) notes.push(`Damage (${result.damage}): ${lost.length ? 'came loose: ' + lost.join(', ') : 'no parts came off'}; ${panes} window${panes === 1 ? '' : 's'} shattered${ws ? ', windshield cracked' : ''}; ${bursts} tyre${bursts === 1 ? '' : 's'} burst.`);
     const sv = result.solver;
-    if (sv && sv.kind === 'gpu') notes.push(`Solved on the GPU (${sv.name}, WebGPU): ${sv.steps.toLocaleString()} steps, the lattice's springs in ${sv.colours} groups solved in parallel, ${(sv.ms / 1000).toFixed(1)} s on the GPU. Parts can't come off in GPU runs, and friction heat is counted with the contact and solver losses.`);
+    if (sv && sv.kind === 'gpu') notes.push(`Solved on the GPU (${sv.name}, WebGPU): ${sv.steps.toLocaleString()} steps, the lattice's springs in ${sv.colours} groups solved in parallel, ${(sv.ms / 1000).toFixed(1)} s on the GPU.`);
     else if (sv && sv.fallback) notes.push(`The GPU couldn't take this set-up (${sv.fallback}), so the CPU solved it.`);
     $('#res-notes').innerHTML = '';
     for (const n of notes) { const p = document.createElement('p'); p.className = 'note'; p.textContent = n; $('#res-notes').appendChild(p); }
@@ -379,6 +426,13 @@
   const C = { blue: '#56b4e9', orange: '#e69f00', green: '#009e73', yellow: '#f0e442', purple: '#cc79a7', deep: '#0072b2', grey: '#8b95a1', red: '#d55e00' };
   function buildCharts() {
     charts.forEach(c => c.destroy()); charts = [];
+    const line = (panel, opts) => {   // a line chart, with the baseline run's main line over it
+      const was = compared() && compared().lines[shown.lines.length];
+      shown.lines.push(opts.series[0]);
+      if (was) opts.series.push({ x: was.x, y: was.y, color: '#c9d1d9', dash: [4, 3], label: 'baseline' });
+      return new Charts.LineChart(panel, opts);
+    };
+    shown.lines = [];
     const o = occ, q = o.metrics, S = q.series, dt = o.dt, n = o.n, t0 = result.contact ? result.T0 : 0;
     const tms = new Float64Array(n); for (let i = 0; i < n; i++) tms[i] = (i * dt - t0) * 1000;
     const xr = [-20, 250], scrub = (x) => scrubTo(t0 + x / 1000);
@@ -386,41 +440,41 @@
     const P1 = document.querySelector('[data-panel=occupant]'), P2 = document.querySelector('[data-panel=vehicle]'), P3 = document.querySelector('[data-panel=energy]');
     [P1, P2, P3].forEach(p => { p.innerHTML = ''; });
     const L = Occ.LIMITS;
-    charts.push(new Charts.LineChart(P1, { title: 'Head acceleration, g (CFC 1000)', value: `HIC15 ${q.hic15.toFixed(0)}`, xRange: xr, xLabel: 'ms', onScrub: scrub,
+    charts.push(line(P1, { title: 'Head acceleration, g (CFC 1000)', value: `HIC15 ${q.hic15.toFixed(0)}`, xRange: xr, xLabel: 'ms', onScrub: scrub,
       shade: [(q.hicT1 - t0) * 1000, (q.hicT2 - t0) * 1000],
       series: [{ x: tms, y: S.head.r, color: C.orange, label: 'resultant', width: 2 }, { x: tms, y: g(S.head.x), color: C.blue, label: 'forward (x)' }, { x: tms, y: g(S.head.y), color: C.green, label: 'vertical' }] }));
-    charts.push(new Charts.LineChart(P1, { title: 'Chest acceleration, g (CFC 180)', value: `3 ms: ${q.chest3ms.toFixed(1)} g`, xRange: xr, xLabel: 'ms', onScrub: scrub,
+    charts.push(line(P1, { title: 'Chest acceleration, g (CFC 180)', value: `3 ms: ${q.chest3ms.toFixed(1)} g`, xRange: xr, xLabel: 'ms', onScrub: scrub,
       limits: [{ y: L.chest3ms, label: '60 g' }], series: [{ x: tms, y: S.chest.r, color: C.orange, label: 'resultant', width: 2 }] }));
-    charts.push(new Charts.LineChart(P1, { title: 'Chest deflection, mm (CFC 180)', value: `${q.chestDeflMm.toFixed(1)} mm`, xRange: xr, xLabel: 'ms', onScrub: scrub,
+    charts.push(line(P1, { title: 'Chest deflection, mm (CFC 180)', value: `${q.chestDeflMm.toFixed(1)} mm`, xRange: xr, xLabel: 'ms', onScrub: scrub,
       limits: [{ y: L.chestDefl, label: '63 mm' }], series: [{ x: tms, y: Float64Array.from(S.defl, v => v * 1000), color: C.blue, label: 'sternum to spine', width: 2 }] }));
-    charts.push(new Charts.LineChart(P1, { title: 'Neck injury criterion Nij (CFC 600)', value: `${q.nij.toFixed(2)} ${q.nijMode}`, xRange: xr, xLabel: 'ms', onScrub: scrub,
+    charts.push(line(P1, { title: 'Neck injury criterion Nij (CFC 600)', value: `${q.nij.toFixed(2)} ${q.nijMode}`, xRange: xr, xLabel: 'ms', onScrub: scrub,
       limits: [{ y: 1, label: '1.0' }], series: [{ x: tms, y: S.nij, color: C.purple, label: 'Nij', width: 2 }] }));
-    charts.push(new Charts.LineChart(P1, { title: 'Upper neck axial force, kN', value: `${(q.neckTension / 1000).toFixed(2)} kN tension`, xRange: xr, xLabel: 'ms', onScrub: scrub,
+    charts.push(line(P1, { title: 'Upper neck axial force, kN', value: `${(q.neckTension / 1000).toFixed(2)} kN tension`, xRange: xr, xLabel: 'ms', onScrub: scrub,
       limits: [{ y: L.neckTension / 1000, label: 'tension 4.17' }, { y: -L.neckCompression / 1000, label: 'compression 4.0' }],
       series: [{ x: tms, y: Float64Array.from(S.fz, v => v / 1000), color: C.deep, label: 'tension +', width: 2 }] }));
-    charts.push(new Charts.LineChart(P1, { title: 'Restraint loads, kN', value: o.tFire >= 0 && o.airbag ? `airbag fired ${((o.tFire - t0) * 1000).toFixed(0)} ms` : '', xRange: xr, xLabel: 'ms', onScrub: scrub,
+    charts.push(line(P1, { title: 'Restraint loads, kN', value: o.tFire >= 0 && o.airbag ? `airbag fired ${((o.tFire - t0) * 1000).toFixed(0)} ms` : '', xRange: xr, xLabel: 'ms', onScrub: scrub,
       series: [{ x: tms, y: Float64Array.from(o.beltT, v => v / 1000), color: C.blue, label: 'shoulder belt' }, { x: tms, y: Float64Array.from(o.lapT, v => v / 1000), color: C.green, label: 'lap belt' }] }));
-    charts.push(new Charts.LineChart(P1, { title: 'Femur axial force, kN (CFC 600)', value: `${(q.femur / 1000).toFixed(2)} kN`, xRange: xr, xLabel: 'ms', onScrub: scrub,
+    charts.push(line(P1, { title: 'Femur axial force, kN (CFC 600)', value: `${(q.femur / 1000).toFixed(2)} kN`, xRange: xr, xLabel: 'ms', onScrub: scrub,
       limits: [{ y: L.femur / 1000, label: '10 kN' }], series: [{ x: tms, y: Float64Array.from(S.femL, v => v / 1000), color: C.orange, label: 'left', width: 2 }, { x: tms, y: Float64Array.from(S.femR, v => v / 1000), color: C.blue, label: 'right' }] }));
 
     const pu = result.pulse, pn = pu.n, ptms = new Float64Array(pn);
     for (let i = 0; i < pn; i++) ptms[i] = (i * pu.dt - t0) * 1000;
     const m = result.metrics;
-    charts.push(new Charts.LineChart(P2, { title: 'Cabin deceleration, g (CFC 60)', value: `peak ${m.peakDecelG.toFixed(1)} g`, xRange: xr, xLabel: 'ms', onScrub: scrub,
+    charts.push(line(P2, { title: 'Cabin deceleration, g (CFC 60)', value: `peak ${m.peakDecelG.toFixed(1)} g`, xRange: xr, xLabel: 'ms', onScrub: scrub,
       series: [{ x: ptms, y: Float64Array.from(pu.ax, v => -v / G), color: C.orange, label: 'longitudinal', width: 2 }, { x: ptms, y: Float64Array.from(pu.az, v => v / G), color: C.blue, label: 'lateral' }] }));
-    charts.push(new Charts.LineChart(P2, { title: 'Cabin speed along the approach, km/h', value: `Δv ${(m.deltaV * 3.6).toFixed(1)} km/h`, xRange: xr, xLabel: 'ms', onScrub: scrub,
+    charts.push(line(P2, { title: 'Cabin speed along the approach, km/h', value: `Δv ${(m.deltaV * 3.6).toFixed(1)} km/h`, xRange: xr, xLabel: 'ms', onScrub: scrub,
       series: [{ x: ptms, y: Float64Array.from(pu.vLong, v => v * 3.6), color: C.blue, label: 'speed', width: 2 }] }));
-    charts.push(new Charts.LineChart(P2, { title: result.barrier === 'rigid' ? 'Barrier load-cell force, kN (CFC 60)' : 'Force on the wall, kN (CFC 60)', xRange: xr, xLabel: 'ms', onScrub: scrub,
+    charts.push(line(P2, { title: result.barrier === 'rigid' ? 'Barrier load-cell force, kN (CFC 60)' : 'Force on the wall, kN (CFC 60)', xRange: xr, xLabel: 'ms', onScrub: scrub,
       series: [{ x: ptms, y: Float64Array.from(pu.force, v => v / 1000), color: C.purple, label: 'normal force', width: 2 }] }));
     const F = result.frames, fms = Float64Array.from(F.t, t => (t - t0) * 1000);
     const crushMm = Float64Array.from(F.crush, v => v * 1000), forceAt = Float64Array.from(F.t, t => pu.force[Math.min(pn - 1, Math.round(t / pu.dt))] / 1000);
     const iEnd = F.t.findIndex(t => t > t0 + 0.25);
     const fcN = iEnd > 0 ? iEnd : F.t.length;
     const fcX = crushMm.slice(0, fcN), fcY = forceAt.slice(0, fcN);
-    const fc = new Charts.LineChart(P2, { title: 'Force vs crush, kN over mm', xRange: [0, Math.max(50, Math.max(...fcX) * 1.05)], xLabel: 'mm crush', cursor: 'point',
+    const fc = line(P2, { title: 'Force vs crush, kN over mm', xRange: [0, Math.max(50, Math.max(...fcX) * 1.05)], xLabel: 'mm crush', cursor: 'point',
       series: [{ x: fcX, y: fcY, color: C.orange, label: 'first 250 ms', width: 2 }] });
     fc.isForceCrush = true; fc.n = fcN; charts.push(fc);
-    charts.push(new Charts.LineChart(P2, { title: 'Crush and cabin intrusion, mm', value: `max crush ${(m.maxCrush * 1000).toFixed(0)} mm`, xRange: xr, xLabel: 'ms', onScrub: scrub,
+    charts.push(line(P2, { title: 'Crush and cabin intrusion, mm', value: `max crush ${(m.maxCrush * 1000).toFixed(0)} mm`, xRange: xr, xLabel: 'ms', onScrub: scrub,
       series: [{ x: fms, y: crushMm, color: C.orange, label: 'front crush', width: 2 }, { x: fms, y: Float64Array.from(F.intrusion, v => Math.max(0, v) * 1000), color: C.red, label: 'dash → seat intrusion' }] }));
 
     const E = F.energy, kJ = (key) => Float64Array.from(E, e => e[key] / 1000);
@@ -472,15 +526,15 @@
     Scene3D.particles.clear();
   }
   window.addEventListener('keydown', (e) => {
-    if (state !== 'playback' || VideoExport.busy || e.target.matches('input[type=number], select')) return;
-    if (e.code === 'Space') { e.preventDefault(); togglePlay(); }
-    if (e.code === 'ArrowRight') scrubTo(play.t + (e.shiftKey ? 0.01 : 0.001));
-    if (e.code === 'ArrowLeft') scrubTo(play.t - (e.shiftKey ? 0.01 : 0.001));
+    if (state !== 'playback' || VideoExport.busy || e.altKey || e.ctrlKey || e.metaKey || e.target.matches('input[type=number], select')) return;
+    if (e.code === 'Space' && !e.target.matches('button, a, summary, input[type=checkbox]')) { e.preventDefault(); togglePlay(); }   // Space presses a focused control
+    if (e.code === 'ArrowRight') { e.preventDefault(); scrubTo(play.t + (e.shiftKey ? 0.01 : 0.001)); }
+    if (e.code === 'ArrowLeft') { e.preventDefault(); scrubTo(play.t - (e.shiftKey ? 0.01 : 0.001)); }
   });
   function setCamera(mode) { Scene3D.setCameraMode(mode); }
   $('#btn-video').addEventListener('click', async () => {
     if (!play || VideoExport.busy) return;
-    const kmh = cfg.speed, what = result.barrier === 'brick' ? 'brick wall' : 'rigid barrier';
+    const kmh = braked ? Math.round(result.metrics.impactSpeed * 3.6) : cfg.speed, what = result.barrier === 'brick' ? 'brick wall' : 'rigid barrier';
     document.body.classList.add('exporting');
     await VideoExport.saveReplay({ play, step: updatePlayback, resetEvents: resetEventCursor, toast,
       title: `${CAR.short || CAR.title} · ${kmh} km/h${cfg.angle ? ' · ' + cfg.angle + '°' : ''} · ${what}`,
@@ -598,8 +652,9 @@
   }
   let last = performance.now();
   function frame(now) {
-    const dt = Math.min(0.05, (now - last) / 1000); last = now;
+    const real = (now - last) / 1000, dt = Math.min(0.05, real); last = now;
     if (VideoExport.busy) { requestAnimationFrame(frame); return; }   // the exporter steps and draws
+    if (state !== 'impact') quality.frame(Math.min(0.5, real));
     try {
       if (state === 'approach' && approach) updateApproach(dt);
       else if (state === 'impact' && sim) updateImpact();
@@ -624,7 +679,7 @@
   if (cfg.solver === 'gpu') startGPU();
   setState('setup');
   previewSetup(true);
-  chooseVehicle(cfg.vehicle);
+  chooseVehicle(startKey);
   if (preset.label) toast(preset.label + ' Press "Run crash test" to start.');
   requestAnimationFrame(frame);
 })();

@@ -12,8 +12,17 @@
  * nearmiss: passing traffic within 1.2 m counts (0.8 and 1.1 m), 1.5 m doesn't, oncoming is told apart
  * props:   each kind, driven into: knocked over (or away), no crash, the car only a little slower,
  *          settled again
+ * stack:   props as boxes: a street light toppled onto a parked car comes to rest across it (touching,
+ *          no deeper than 2 cm, its box clear of the ground at the car's end) and falls once the car
+ *          drives off; three crates dropped on each other stand, and the top ones fall when the bottom
+ *          one is knocked away; one of a level's own stacks doesn't move by itself when it's woken
  * jump:    airtime off the first ramp (fast and slow) and over a hill's crest (stays down at
  *          108 km/h, takes off at 216)
+ * kerb:    crossing the kerb at 40 km/h lifts the body 1-8 cm and it settles again within 1.5 s, with a
+ *          strike for the game; harder hits strike harder, driving in the lane never does, and the
+ *          car's path is the same to the bit as over flat ground
+ * progress: laps and race order (ai.js): crossing the line counts a lap once, reversing over it
+ *          doesn't, and a car put back on the road keeps its place
  * damage:  the health bar's rule: a scrape is free, a nudge cheap, a 47 km/h wall a fifth, 100 km/h
  *          a wreck
  * race:    eight AI cars race three laps through the traffic; all must finish, none stuck for more
@@ -48,7 +57,7 @@
  * shove:   steering into a car alongside pushes it away harder than holding the wheel straight, and
  *          faster than the contacts alone would (6.3 m/s sideways at most without world.js's shove)
  * rig-ducati: the motorcycle: 0-100 km/h in 3.0-3.6 s, top 221-239 km/h, leaning by atan(ay/g) in a
- *          steady turn, a wheelie that comes and settles, nothing NaN after a hard slalom
+ *          steady turn, a wheelie that comes and settles, nothing NaN after a hard slalom or on the street
  * rig-osprey: the drone hovers at 0.60 m (within 2 cm), follows the hills (within 0.1 m), never counts
  *          as airborne over the ramps, slides more than the Lexus, top 135-145 km/h
  * rig-hop: the drone hopping clears a stopped Lexus and a 1.1 m barrier, still hits a post, and
@@ -57,8 +66,19 @@
  *          Lexus shoved over 3 m with over 70% of its speed kept, and its reach after a respec
  * rig-armour: the armoured car takes no damage from cars and a quarter from walls
  * rig-crash: the motorcycle at 100 km/h into a parked car: the rider and parts come off, it stays
- *          above the ground, the same twice, worked out in under 40 ms (after a first run); at 230
+ *          above the ground, the same twice, worked out in under 40 ms (best of twenty runs); at 230
  *          km/h it isn't slowed by a speed cap; the drone loses all six arms
+ * rig-rider: the motorcycle's rider, a jointed body, at 60, 100, 150 and 230 km/h off the bike down an
+ *          open road, into a car's side, a wall and a glancing wall: no energy gained (within 0.1%), the
+ *          joints together (within 25 mm) and at most 15 degrees past their stops for an instant, never
+ *          over 8 cm into the ground, the limbs flung by the hit, at rest within the slide's time (v / 0.6 g) and 3 s;
+ *          and as drawn in the same crashes of the motorcycle: every joint inside its limits in every
+ *          frame, knees and elbows bending over 30 degrees and only the one way, nothing over 3 cm under
+ *          the ground, the same twice to the bit
+ * slope:   the crash solver on the games' hills: the Lexus into a wall at 60 and 100 km/h on the
+ *          steepest crest and the steepest slope of the race tracks and on Destruction's Main St ends
+ *          up on the surface (its lowest point within 5 cm, the parts that came off above it) without
+ *          gaining energy; where the ground is level, the crash is the same to the bit as without it
  * Exits non-zero on any failure.
  */
 'use strict';
@@ -77,6 +97,9 @@ const RaceRules = require(path.join(__dirname, '../js/race/rules.js'));
 const RaceScore = require(path.join(__dirname, '../js/race/score.js'));
 const RaceRigs = require(path.join(__dirname, '../js/race/rigs.js'));
 const Wrecks = require(path.join(__dirname, '../js/destruction/wrecks.js'));
+const Junction = require(path.join(__dirname, '../js/destruction/junction.js'));
+const Phys = require(path.join(__dirname, '../js/physics.js'));
+const RaceCrash = require(path.join(__dirname, '../js/race/crash.js'));
 const filter = process.argv[2];
 let failures = 0;
 const check = (name, ok, detail) => { console.log(`=== ${name}: ${detail} ${ok ? 'OK' : 'PROBLEM'}`); if (!ok) failures++; };
@@ -176,6 +199,38 @@ if (want('props')) {
   check('props', ok, `${results.join('; ')} (each: knocked > 3 m, poles over 45°, the car < 8 km/h slower, no crash, settled within 12 s)`);
 }
 
+if (want('stack')) {
+  const flat = { groundAt: (x, z, o) => Object.assign(o || {}, { h: 0, gx: 0, gz: 0 }), terrain: () => 0, collidersNear: () => [] };
+  const S = Veh.get('lexus'), upright = (p) => 1 - 2 * (p.q[0] ** 2 + p.q[2] ** 2);
+  const out = []; let ok = true;
+  const say = (good, text) => { if (!good) ok = false; out.push(text + (good ? '' : ' (!)')); };
+  for (const h of [Math.PI / 2, 0.9]) {
+    const car = RaceCar.create(S), b = { car, reach: 4 }, P = RaceProps.create(Object.assign({ props: [{ type: 'lamp', x: 0, z: 0, h: 0, y: 0 }] }, flat)), pr = P.list[0];
+    car.place(4.6, 1.2, h, 0);
+    Object.assign(pr, { awake: true, hit: 1, w: [0, 0, -2] });   // (as if a car had just broken it off)
+    for (let i = 0; i < 240 * 8; i++) P.step(1 / 240, [b]);
+    // against the car's roof and bonnet as boxes: how deep the two overlap, and whether they touch
+    const B = RaceProps.box(pr.p, pr.q, pr.h), G = RaceProps.box(pr.p, pr.q, pr.h.map(v => v + 0.02)), boxes = P.solidsOf(b);
+    const deep = Math.max(0, ...boxes.map(o => { const c = RaceProps.boxBox(o, B); return c ? Math.max(...c.pts.map(x => x[3])) : 0; })), touching = boxes.some(o => RaceProps.boxBox(o, G)), y = pr.p[1];
+    const lies = !pr.awake && touching && deep < 0.02 && y > 0.5 && Math.abs(upright(pr)) < 0.5;
+    for (let i = 0; i < 240 * 5; i++) { car.vx = Math.cos(h) * 5; car.vz = Math.sin(h) * 5; car.x += car.vx / 240; car.z += car.vz / 240; P.step(1 / 240, [b]); }
+    say(lies && pr.p[1] < 0.3, `a street light on a parked car: ${lies ? 'lies' : 'does not lie'} across it, ${y.toFixed(2)} m up, ${(deep * 100).toFixed(1)} cm deep; ${pr.p[1].toFixed(2)} m up once the car has gone`);
+  }
+  const tower = RaceProps.create(Object.assign({ props: [0, 1, 2].map(i => ({ type: 'crate', x: 0, z: 0, h: 0.2 * i, y: 0.9 * i + 0.05 })) }, flat)), T = tower.list;
+  for (const p of T) p.awake = true;
+  for (let i = 0; i < 240 * 4; i++) tower.step(1 / 240, []);
+  const hs = T.map(p => p.p[1]), stands = T.every((p, i) => !p.awake && Math.abs(p.p[1] - (0.4 + 0.8 * i)) < 0.03);
+  const ram = RaceCar.create(S); ram.place(-6, 0, 0, 12);
+  for (let i = 0; i < 240 * 8; i++) { ram.x += ram.vx / 240; ram.z += ram.vz / 240; tower.step(1 / 240, [{ car: ram, reach: 4 }]); }
+  say(stands && T.every(p => p.p[1] < 0.75 && !p.awake), `three crates stand ${hs.map(v => v.toFixed(2)).join(', ')} m up; driven into, they end ${T.map(p => p.p[1].toFixed(2)).join(', ')} m up`);
+  // the level's own stacks: a crate on two others
+  const own = RaceProps.create(level), top = own.list.find(p => p.type === 'crate' && p.p[1] - level.groundAt(p.p[0], p.p[2]).h > 1), was = top && top.p.slice();
+  if (top) { top.awake = true; for (let i = 0; i < 240 * 3; i++) own.step(1 / 240, []); }
+  const moved = top ? Math.hypot(...top.p.map((v, i) => v - was[i])) : Infinity;
+  say(moved < 0.05 && !top.awake, `the level's crate on two others moves ${(moved * 100).toFixed(1)} cm when woken`);
+  check('stack', ok, out.join('; '));
+}
+
 if (want('jump')) {
   // the first ramp and the steepest hill's crest: airtime (s) driving straight at a given speed
   const air = (s0, kmh, secs) => {
@@ -254,6 +309,47 @@ function checkRace(level, name, tMax) {
 for (const key of Object.keys(CrashLevel.LEVELS)) {
   const name = key === 'downtown' ? 'race' : 'race-' + key;
   if (want(name)) checkRace(key === 'downtown' ? level : CrashLevel.build({ level: key }), name, key === 'downtown' ? 210 : 280);
+}
+
+if (want('kerb')) {
+  const drive = (kmh, deg, kerbed, secs = 3) => {   // from the middle of the road, turned toward the kerb, no steering
+    const w = RaceWorld.create(Object.assign({}, level, { collidersNear: () => [] }, kerbed ? {} : { kerbDist: null })), car = RaceCar.create(Veh.get('lexus'));
+    const me = w.add(car, { kind: 'player' }), p = level.poseAt(level.start.s, 4);
+    car.place(p.x, p.z, p.h + deg * Math.PI / 180, kmh / 3.6);
+    const o = { peak: 0, low: 0, hit: 0, hits: 0, last: 0, path: [] };
+    for (let i = 0; i < 240 * secs; i++) {
+      w.step(1 / 240, () => ({}));
+      o.peak = Math.max(o.peak, car.kerbY); o.low = Math.min(o.low, car.kerbY);
+      if (car.kerbHit > 0.3) { o.hit = Math.max(o.hit, car.kerbHit); o.hits++; }
+      car.kerbHit = 0;
+      if (Math.abs(car.kerbY) > 0.002) o.last = i / 240; else if (!o.hits) o.from = i / 240;
+      o.path.push(car.x, car.z, car.h, car.vx, car.vz, car.y);
+    }
+    return o;
+  };
+  const a = drive(40, 25, true), flat = drive(40, 25, false), fast = drive(80, 25, true), lane = drive(40, 0, true, 2);
+  const same = a.path.every((v, i) => v === flat.path[i]);
+  check('kerb', a.peak > 0.01 && a.peak < 0.08 && a.hits >= 2 && a.last - a.from < 1.5 && fast.hit > 1.5 * a.hit && lane.hits === 0 && lane.peak === 0 && same,
+    `40 km/h, 25 deg: body up ${(a.peak * 100).toFixed(1)} cm (1-8), down ${(-a.low * 100).toFixed(1)}, ${a.hits} strikes, up to ${a.hit.toFixed(1)} m/s, settled ${(a.last - a.from).toFixed(2)} s after it began; 80 km/h: ${fast.hit.toFixed(1)} m/s; in the lane ${lane.hits} strikes; path ${same ? 'the same' : 'CHANGED'}`);
+}
+if (want('progress')) {
+  // laps and positions: a car walked round the loop a metre at a time from the grid, put back on the
+  // road now and then (a crash's respawn), as the game and ai.js keep track of it
+  const L = level.length, S = level.start.s, at = (s) => ((s % L) + L) % L;
+  const walk = (moves) => {   // moves: { [metre]: metres it's put down ahead (+) or behind (-) }
+    const pr = RaceAI.progressAt(level, at(S - 30)), laps = [];
+    let d = -30;
+    for (let i = 0; d < 2 * L + 40 && i < 1e5; i++) {
+      const m = moves[i]; if (m) { d += m; RaceAI.moveTo(level, pr, at(S + d)); } else d += 1;
+      if (RaceAI.advance(level, pr, at(S + d))) { laps.push(Math.round(d)); pr.lap++; }
+    }
+    return { laps, off: Math.abs((pr.lap - 1) * L + pr.dist - d) };
+  };
+  const n = Math.round(L), plain = walk({}), over = walk({ [n + 24]: 12 }), back = walk({ [n + 34]: -20 }), ahead = walk({ [n + 5]: 60 });
+  const two = (w) => w.laps.length === 2 && w.off < 1;
+  const g = RaceAI.progressAt(level, at(S - 8)), h = RaceAI.progressAt(level, at(S - 26));
+  check('progress', two(plain) && two(over) && two(back) && two(ahead) && Math.abs(g.dist - h.dist - 18) < 0.01,
+    `two laps counted in two (${plain.laps.length}), also when put down over the line 12 m on (${over.laps.length}) or 60 m on (${ahead.laps.length}), and only once when put back behind it (${back.laps.length}); distance kept to ${Math.max(plain.off, over.off, back.off, ahead.off).toFixed(2)} m (under 1); the grid's rows ${(g.dist - h.dist).toFixed(0)} m apart in the order (18)`);
 }
 
 if (want('wall-angle')) {
@@ -490,8 +586,12 @@ if (want('rig-ducati')) {
   for (let i = 0; i < 240 * 2; i++) w.step(1 / 240, { throttle: 0 });
   const sl = RaceCar.create(S); sl.place(0, 0, 0, 40); let nan = false;
   for (let i = 0; i < 240 * 8; i++) { sl.step(1 / 240, { steer: Math.sin(i / 60) > 0 ? 1 : -1, throttle: 1, brake: i % 480 < 30 ? 1 : 0 }); if (![sl.x, sl.z, sl.h, sl.lean, sl.wheelie].every(Number.isFinite)) nan = true; }
+  // and in the world, over its hills and kerbs
+  const W = RaceWorld.create(level), d = RaceCar.create(S), p = level.poseAt(200, 1.75);
+  d.place(p.x, p.z, p.h, 15); W.add(d, { kind: 'player' });
+  for (let i = 0; i < 240 * 3; i++) { W.step(1 / 240, () => ({ steer: 0.3, throttle: 0.2 })); if (![d.y, d.gRoll, d.gPitch, d.kerbY, d.lean].every(Number.isFinite)) nan = true; }
   check('rig-ducati', m.t100 >= 3.0 && m.t100 <= 3.6 && m.top >= 221 && m.top <= 239 && Math.abs(lean - want2) < 0.02 && wMax > 0.05 && w.wheelie < 0.01 && !nan,
-    `0-100 km/h ${m.t100.toFixed(2)} s (3.0-3.6), top ${m.top.toFixed(0)} km/h (221-239); lean ${(lean * 180 / Math.PI).toFixed(1)} deg at ${(b.ay / 9.81).toFixed(2)} g (atan: ${(want2 * 180 / Math.PI).toFixed(1)}); wheelie up to ${(wMax * 180 / Math.PI).toFixed(1)} deg, ${(w.wheelie * 180 / Math.PI).toFixed(1)} after (settled); slalom NaN: ${nan}`);
+    `0-100 km/h ${m.t100.toFixed(2)} s (3.0-3.6), top ${m.top.toFixed(0)} km/h (221-239); lean ${(lean * 180 / Math.PI).toFixed(1)} deg at ${(b.ay / 9.81).toFixed(2)} g (atan: ${(want2 * 180 / Math.PI).toFixed(1)}); wheelie up to ${(wMax * 180 / Math.PI).toFixed(1)} deg, ${(w.wheelie * 180 / Math.PI).toFixed(1)} after (settled); slalom or street NaN: ${nan}`);
 }
 if (want('rig-osprey')) {
   const S = RaceRigs.spec('osprey'), m = RaceCar.measure(S);
@@ -561,15 +661,125 @@ if (want('rig-crash')) {
     const t0 = process.hrtime.bigint(), cr = RaceRigs.crash({ level, car: c, other, W: Wrecks });
     return { cr, ms: Number(process.hrtime.bigint() - t0) / 1e6 };
   };
-  mk('ducati', 100);   // (warm up)
+  // its time: the compiler needs about ten runs to settle, then the best of twenty (another program
+  // taking the processor can only make a run longer)
+  let best = Infinity;
+  for (let i = 0; i < 30; i++) { const { ms } = mk('ducati', 100); if (i >= 10) best = Math.min(best, ms); }
   const a = mk('ducati', 100), b = mk('ducati', 100), fast = mk('ducati', 230), drone = mk('osprey', 100);
   const V = a.cr.unitView(0), off = a.cr.debris.map(d => d.name);
   const lowest = Math.min(...V.frames.poses.flatMap(ps => ps.filter(Boolean).map(q => q[1] - level.groundAt(q[0], q[2], {}).h)));
   const same = JSON.stringify(V.frames.poses) === JSON.stringify(b.cr.unitView(0).frames.poses);
   const v0 = Math.hypot(...[0, 1].map(i => (fast.cr.F.axes[2][i * 2] - fast.cr.F.axes[1][i * 2]) / (fast.cr.F.t[2] - fast.cr.F.t[1])));
   const arms = drone.cr.debris.filter(d => d.name.startsWith('BREAK_Arm')).length;
-  check('rig-crash', off.includes('RIDER_Rider') && off.length >= 3 && lowest > -0.2 && same && a.ms < 40 && v0 * 3.6 > 225 && arms === 6,
-    `motorcycle at 100 km/h into a parked car: off ${off.map(n => n.replace(/^[A-Z]+_/, '')).join(', ')}; lowest point ${lowest.toFixed(2)} m (above -0.2); the same twice: ${same}; ${a.ms.toFixed(1)} ms (under 40); at 230 km/h it moves at ${(v0 * 3.6).toFixed(0)} km/h before the hit (no cap under it); the drone lost ${arms} of 6 arms`);
+  check('rig-crash', off.includes('RIDER_Rider') && off.length >= 3 && lowest > -0.2 && same && best < 40 && v0 * 3.6 > 225 && arms === 6,
+    `motorcycle at 100 km/h into a parked car: off ${off.map(n => n.replace(/^[A-Z]+_/, '')).join(', ')}; lowest point ${lowest.toFixed(2)} m (above -0.2); the same twice: ${same}; ${best.toFixed(1)} ms (the best of twenty runs, under 40); at 230 km/h it moves at ${(v0 * 3.6).toFixed(0)} km/h before the hit (no cap under it); the drone lost ${arms} of 6 arms`);
+}
+
+if (want('rig-rider')) {
+  RaceRigs.spec('ducati');
+  const R = RaceRigs.RIDER, N = R.seg.length, DEG = 180 / Math.PI, V3 = (a, b, s) => a.map((x, k) => x + s * b[k]);
+  const flat = (near) => ({ groundAt: (x, z, o) => Object.assign(o || {}, { h: 0, gx: 0, gz: 0 }), terrain: () => 0, collidersNear: () => near });
+  // what's in the way, the bike's nose 1.1 m ahead of its middle
+  const wall = { box: true, x: 5, z: 0, hx: 2, hz: 20, angle: 0, height: 20 }, side = { box: true, x: 20, z: 3, hx: 19, hz: 2, angle: 0.12, height: 10 };
+  const car = { x: 4, z: 0, hx: 2.4, hz: 0.95, angle: Math.PI / 2, height: 1.45 };
+  const cases = [['open road', []], ['car', [Object.assign({ box: true }, car)]], ['wall', [wall]], ['glancing', [side]]];
+  // the body by itself, until it's at rest
+  const worst = { gain: 0, gap: 0, over: 0, low: 0, late: -9 }; let slept = true, moved = true;
+  for (const [, near] of cases) for (const kmh of [60, 100, 150, 230]) {
+    const v = kmh / 3.6, pivot = [-0.22, 0.95, 0], r = RaceRigs.rider({ world: flat(near), massKg: 80, p: pivot, pivot, q: [0, 0, 0, 1], v: [v, 0, 0], w: [0.3, 0, -1], W: Wrecks });
+    const E0 = r.energy(), slide = v / (0.6 * 9.81); let least = E0, t = 0, turned = 0;
+    for (; t < slide + 6 && !r.asleep; t += 1 / 120) {
+      r.step(1 / 120);
+      const E = r.energy(); worst.gain = Math.max(worst.gain, (E - least) / E0); least = Math.min(least, E);
+      worst.low = Math.min(worst.low, r.clear());
+      for (let i = 1; i < N; i++) {
+        worst.gap = Math.max(worst.gap, r.gap(i)); const a = r.angles(i);
+        for (let k = 0; k < 3; k++) { worst.over = Math.max(worst.over, (Math.abs(a[k]) - R.joints[i].lim[k]) * DEG); if (t < 0.3) turned = Math.max(turned, Math.abs(r.W[3 * i + k])); }
+      }
+    }
+    if (!r.asleep) slept = false;
+    if (near.length && !(turned > 5)) moved = false;
+    worst.late = Math.max(worst.late, t - slide);
+  }
+  check('rig-rider', worst.gain < 0.001 && worst.gap < 0.025 && worst.over < 15 && worst.low > -0.08 && slept && moved && worst.late < 3,
+    `off the bike at 60-230 km/h, open road, car, wall, glancing: energy gained ${(worst.gain * 100).toFixed(3)}% (under 0.1), joints apart ${(worst.gap * 1000).toFixed(0)} mm (under 25), past their stops ${worst.over.toFixed(1)} degrees (under 15), lowest ${worst.low.toFixed(3)} m (above -0.08), limbs flung by each hit: ${moved}, at rest: ${slept}, ${worst.late.toFixed(1)} s after a plain slide's time (under 3)`);
+  // as drawn: the recorded frames, put together again segment by segment as the skeleton does
+  const run = (kmh, other, near) => {
+    const c = RaceCar.create(RaceRigs.spec('ducati')); c.place(0, 0, 0, kmh / 3.6); c.y = 0;
+    return RaceRigs.crash({ level: flat(near), car: c, other, W: Wrecks }).unitView(0);
+  };
+  const { qmul, conj, rot, fromAxes } = Wrecks, mid = R.joints.map(j => j && conj(fromAxes(...j.middle))), pivot = RaceRigs.spec('ducati').parts.find(p => p.name === 'RIDER_Rider').pivot;
+  let past = -99, under = 9, same = true, one = true, frames = 0; const bends = [4, 6, 8, 10].map(() => 0);
+  for (const [name, near] of cases.slice(1)) for (const kmh of [60, 100, 150, 230]) {
+    const go = () => run(kmh, name === 'car' ? car : null, name === 'car' ? [] : near), V = go(), W2 = go(), at = V.pieces.indexOf('RIDER_Rider') + 1;
+    const all = (v) => JSON.stringify([v.frames.poses, v.frames.limbs.map(l => l && [...l])]);
+    if (all(V) !== all(W2)) same = false;
+    V.frames.limbs.forEach((L, k) => {
+      if (!L) return;
+      frames++;
+      const pose = V.frames.poses[k][at], q = [pose.slice(3)], p = [pose.slice(0, 3)];
+      for (let i = 1; i < N; i++) {
+        const a = R.seg[i][1], J = R.joints[i], own = [...L.slice(4 * i - 4, 4 * i)], t = qmul(own, mid[i]), s = Math.hypot(t[0], t[1], t[2]), g = s > 1e-9 ? 2 * Math.atan2(s, Math.abs(t[3])) / s * Math.sign(t[3] || 1) : 2;
+        const ang = J.axes.map(A => g * (A[0] * t[0] + A[1] * t[1] + A[2] * t[2]));
+        ang.forEach((x, n) => { past = Math.max(past, (Math.abs(x) - J.lim[n]) * DEG); });
+        // an elbow's or a knee's bend from straight: forearms forward, shanks back
+        const h = [4, 6, 8, 10].indexOf(i);
+        if (h >= 0) { const bend = (ang[0] * (h < 2 ? 1 : -1) + J.lim[0]) * DEG; if (!(bend > -0.5)) one = false; bends[h] = Math.max(bends[h], bend); }
+        q[i] = qmul(q[a], own); p[i] = V3(p[a], rot(q[a], V3(J.at, a ? R.joints[a].at : pivot, -1)), 1);
+      }
+      for (const [i, c, r] of R.touch) under = Math.min(under, p[i][1] + rot(q[i], V3(c, i ? R.joints[i].at : pivot, -1))[1] - r);
+    });
+  }
+  check('rig-rider-drawn', past < 0.1 && one && Math.min(...bends) > 30 && under > -0.03 && same && frames > 1000,
+    `${frames} frames of 12 crashes: joints past their limits by ${Math.max(0, past).toFixed(2)} degrees (under 0.1), elbows and knees bend up to ${bends.map(b => b.toFixed(0)).join(', ')} degrees (each over 30), one way only: ${one}, lowest ${under.toFixed(3)} m (above -0.03), the same twice to the bit: ${same}`);
+}
+
+if (want('slope')) {
+  const V = Veh.get('lexus'), flat = V.rimRadius + 0.25 * (V.wheelRadius - V.rimRadius);   // a burst tyre's height
+  // drive to p (0.4 s, so the car lies as it does in the game), then into a wall across its way
+  const crash = (L, p, kmh, ground) => {
+    const W = RaceWorld.create(Object.assign({}, L, { collidersNear: () => [] })), c = RaceCar.create(V), v = kmh / 3.6, ch = Math.cos(p.h), sh = Math.sin(p.h);
+    c.place(p.x - ch * v * 0.4, p.z - sh * v * 0.4, p.h, v); W.add(c);
+    for (let i = 0; i < 96; i++) W.step(1 / 240, () => ({ throttle: 0.3 }));
+    const y0 = L.groundAt(c.x, c.z).h, g = ground === undefined ? RaceCrash.groundAround(L, c.x, c.z, c.vx, c.vz, y0) : ground, d = V.xMin + V.length - c.cgX + 2.4;
+    const wall = { x: c.x + Math.cos(c.h) * d, z: c.z + Math.sin(c.h) * d, hx: 2, hz: 12, angle: c.h, height: 6 };
+    const cr = RaceCrash.start({ units: [RaceCrash.unitOf(c, y0, g)], world: { boxes: [wall], cyls: [], ground: g }, duration: 1.6, damage: 'realistic' });
+    while (!cr.done) cr.tick(1e9);
+    const F = cr.F, X = F.pos[F.pos.length - 1], car = cr.result.units[0].car, at = (x, z) => L.groundAt(x, z).h - y0;
+    let sunk = Infinity, high = Infinity, part = Infinity, resid = 0;
+    for (let a = 0; a < car.n; a++) if (!car.ghost[a]) {
+      const h = X[3 * a + 1] - at(X[3 * a], X[3 * a + 2]);
+      sunk = Math.min(sunk, h - (car.wheel[a] ? flat : V.bodyClearance)); high = Math.min(high, h - (car.wheel[a] ? V.wheelRadius : V.bodyClearance));
+    }
+    for (const q of cr.debris) { const B = F.bricks[F.bricks.length - 1], o = 7 * q.body; part = Math.min(part, B[o + 1] - at(B[o], B[o + 2])); }
+    for (const e of F.energy) resid = Math.min(resid, e.contactSolver / cr.result.metrics.energyInitial);
+    return { sunk, high, part, resid, g, X };
+  };
+  // the steepest crest (the sharpest bend over the top) and slope of the tracks, along the lane
+  let crest = { k: 0 }, slope = { k: 0 };
+  for (const key of Object.keys(CrashLevel.LEVELS)) {
+    const L = key === level.level ? level : CrashLevel.build({ level: key });
+    if (!L.hills.length) continue;
+    const h = (s) => { const p = L.poseAt(s, 1.75); return L.terrain(p.x, p.z); };
+    for (let s = 0; s < L.length; s++) {
+      const k = (2 * h(s) - h(s + 3) - h(s - 3)) / 9, m = Math.abs(h(s + 1) - h(s - 1)) / 2;
+      if (k > crest.k) crest = { k, L, p: L.poseAt(s, 1.75) };
+      if (m > slope.k) slope = { k: m, L, p: L.poseAt(s, 1.75) };
+    }
+  }
+  const J = Junction.build(); let main = { k: 0, L: J };
+  for (let z = -200; z < 0; z++) { const m = Math.abs(J.groundAt(3.5, z).gz); if (m > main.k) main = { k: m, L: J, p: { x: 3.5, z, h: Math.PI / 2 } }; }
+  const out = []; let ok = true;
+  for (const [name, c] of [[`crest (radius ${(1 / crest.k).toFixed(0)} m)`, crest], [`slope (${(slope.k * 100).toFixed(0)}%)`, slope], [`Main St (${(main.k * 100).toFixed(0)}%)`, main]]) for (const kmh of [60, 100]) {
+    const r = crash(c.L, c.p, kmh);
+    if (!(r.g && r.sunk >= -0.05 && r.high <= 0.05 && r.part >= -0.02 && r.resid >= -0.01)) ok = false;   // (so NaN fails)
+    out.push(`${name} ${kmh} km/h ${(Math.min(0, r.sunk) * 100).toFixed(1)} to ${(Math.max(0, r.high) * 100).toFixed(1)} cm`);
+  }
+  // level ground with a hill further off: the same to the bit as with no ground given
+  const lone = { groundAt: (x) => ({ h: 0, gx: 0, gz: 0, x }) }, p = { x: 0, z: 0, h: 0 }, N = 161, h = new Float32Array(N * N);
+  for (let j = 0; j < N; j++) for (let i = 0; i < 20; i++) h[j * N + i] = 2;
+  const a = crash(lone, p, 100, null), b = crash(lone, p, 100, { x0: -40, z0: -40, step: 0.5, nx: N, nz: N, h }), same = a.X.every((v, i) => v === b.X[i]);
+  check('slope', ok && same && RaceCrash.groundAround(lone, 0, 0, 10, 0, 0) === null, `lowest point of the wreck above the surface: ${out.join(', ')} (within 5); level ground the same to the bit: ${same}`);
 }
 
 console.log(failures ? `\n${failures} check(s) with problems` : '\nall race checks passed');

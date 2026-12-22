@@ -6,7 +6,7 @@
  * the whole run-up; Main St is on red, with a queue waiting on the far side. Around the junction a
  * gas station (its pumps explode), a bus stop and a cafe, roadworks, shop windows; a roadworks ramp
  * in the right lane, 55 m before the junction, throws a fast car over the near lanes into the
- * traffic. The ground within 75 m of the junction is flat (the crash solver works on flat ground).
+ * traffic. The ground within 75 m of the junction is flat.
  *
  * Conventions (as js/physics.js and the Race game): x and z on the ground, y up; a heading h points
  * along (cos h, sin h); a lateral offset l is measured to the right of that, along (-sin h, cos h).
@@ -358,6 +358,15 @@ const DestructionLevel = (() => {
       }
       return Array.from(out);
     }
+    // how far (x, z) is from the nearest raised kerb (0: on it)
+    function kerbDist(x, z) {
+      let best = Infinity;
+      for (const r of kerbs) {
+        const c = Math.cos(r.h), s = Math.sin(r.h), dx = x - r.x, dz = z - r.z;
+        best = Math.min(best, Math.hypot(Math.max(0, Math.abs(dx * c + dz * s) - r.len / 2), Math.max(0, Math.abs(-dx * s + dz * c) - r.wid / 2)));
+      }
+      return best;
+    }
     // is (x, z) on a street (or its pavement)?  (for the ground mesh: it lies lower under them)
     const underStreet = (x, z) => (Math.abs(x) < MAIN_HALF + WALK + 0.5 && z < ARM) || (Math.abs(z) < HARBOR_HALF + WALK + 0.5 && Math.abs(x) < ARM);
 
@@ -368,7 +377,7 @@ const DestructionLevel = (() => {
       start: null, player: { x: -1.75, z: -APPROACH + 16, h: Math.PI / 2 },
       surfaces: { roads, walks, kerbs, lines }, groundGrid: { x0: -340, x1: 340, z0: -460, z1: -PLATEAU + 10 }, underStreet,
       buildings, skyline, trees, barriers, props, ramps, gas, hills: [],
-      colliders: { boxes, cyls }, collidersNear, terrain, groundAt, rampProfile,
+      colliders: { boxes, cyls }, collidersNear, terrain, groundAt, rampProfile, kerbDist, kerbH: 0.06,
       lanes, signal, schedule, warmup: WARMUP, parked, pickups, values: VALUES,
       // medal targets (game dollars), set from scripted attempts (tools/destruction-check.js)
       medals: D.medals,

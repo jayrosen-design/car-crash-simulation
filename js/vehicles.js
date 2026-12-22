@@ -78,9 +78,11 @@ const MDB = {
 // H-point (cabin, dash, seat, firewall, engine) and the rear axle (rear zone). extra.engine 'mid'
 // puts the engine behind the seats instead of ahead of the firewall; extra.stiffness scales the
 // springs (a light car's structure is softer); extra.bedTop [u0, u1, y] fills the lattice up to y
-// over an open pickup bed (else the tailgate is a lattice wall one column thick).
+// over an open pickup bed (else the tailgate is a lattice wall one column thick); extra.seat [dx, dy]
+// moves the driver from the exported H-point (into the door opening, under the roof), not the structure;
+// extra.roof is the roof's height above the seat, where the profile's top is a light bar.
 function fromPhys(key, d, extraIn) {
-  const { engine: engineAt, stiffness, bedTop, ...extra } = extraIn || {};
+  const { engine: engineAt, stiffness, bedTop, seat, roof, ...extra } = extraIn || {};
   const r = NODE_R;
   const xMin = d.xMin, xMax = d.xMin + d.length;
   const hubF = d.hubs.FL, hubR = d.hubs.RL;
@@ -101,6 +103,7 @@ function fromPhys(key, d, extraIn) {
   const nz = Math.round(2 * latHalfW / 0.223) + 1;
   const sy = (yTop - yBottom) / (ny - 1), sz = 2 * latHalfW / (nz - 1);
   const H = d.hPoint, uH = H[0] - xMin, uR = hubR[0] - xMin;
+  const S = seat ? [H[0] + seat[0], H[1] + seat[1], H[2]] : H;   // where the driver sits
   const s = Math.cbrt(sx * sy * sz) / Math.cbrt((2 * 2.18 / 18) * (1.16 / 4) * (1.56 / 7));
   return Object.assign({
     key, title: d.title, short: d.title, note: '',
@@ -116,7 +119,7 @@ function fromPhys(key, d, extraIn) {
     hubs: d.hubs,
     nodeRadius: r,
     bodyClearance: 0.10,
-    hPoint: H.slice(),
+    hPoint: S.slice(),
     profile: d.profileTop.map(p => [p[0], bedTop && p[0] >= bedTop[0] && p[0] <= bedTop[1] ? Math.max(p[1], bedTop[2]) : p[1]]),
     firewallU: uH + 1.25, rearU: uR - 0.089,
     engine: engineAt === 'mid' ? { u0: uH - 1.45, u1: uH - 0.80, yMax: H[1] + 0.35, zHalf: 0.55 } : { u0: uH + 1.30, u1: uH + 1.95, yMax: H[1] + 0.35, zHalf: 0.55 },
@@ -126,7 +129,7 @@ function fromPhys(key, d, extraIn) {
     kScale: s * (stiffness || 1),   // springs scale with spacing, so the material stays as stiff
     wheelCornerMass: 20,     // wheel, tyre, brake and hub per corner, carried by the wheel nodes
     duration: { rigid: 2.0, brick: 2.4 },
-    interior: interiorFrom(d, H),
+    interior: interiorFrom(d, S, roof),
     parts: d.parts,
     materials: d.materials,
     credit: d.credit,
@@ -135,7 +138,7 @@ function fromPhys(key, d, extraIn) {
 
 // Occupant interior lines in the H-point frame (x forward, y up), from the windshield pane and
 // the roof above the seat.
-function interiorFrom(d, H) {
+function interiorFrom(d, H, roofTop) {
   const ws = d.parts.find(p => p.name === 'BRITTLE_GlassWS');
   let wsA = null, wsB = null;
   if (ws) {
@@ -145,13 +148,13 @@ function interiorFrom(d, H) {
     wsB = [hi[0] - H[0], hi[1] - H[1] - 0.01];
   }
   const uH = H[0] - d.xMin;
-  let roof = 0;
-  for (const [u, h] of d.profileTop) if (Math.abs(u - uH) < 0.25) roof = Math.max(roof, h);
+  let roof = roofTop || 0;
+  if (!roof) for (const [u, h] of d.profileTop) if (Math.abs(u - uH) < 0.25) roof = Math.max(roof, h);
   return { wsA, wsB, roofY: roof - H[1] - 0.06 };
 }
 
 // the road cars of the garage (js/garage.js): those whose models are loaded get a spec; a page loads
-// only the ones it uses (the simulator: the Lexus and Mustang)
+// only the ones it uses (the simulator: the Lexus and Mustang, and the others when they are picked)
 const node = typeof module === 'object' && module.exports && typeof require === 'function';
 const Garage = root.CrashGarage || (node ? require('./garage.js') : { latticeKeys: ['lexus', 'mustang'], get: () => null });
 const specs = { lab: LAB };
@@ -163,11 +166,30 @@ if (node) {
     try { physData[key] = require(path.join(__dirname, '..', 'models', key + '.phys.js')); } catch (e) { /* model not exported */ }
   }
 }
-for (const key of order) if (key !== 'lab' && physData[key]) specs[key] = fromPhys(key, physData[key], (Garage.get(key) || {}).lattice);
+function add(key, data) { specs[key] = fromPhys(key, data, (Garage.get(key) || {}).lattice); }
+for (const key of order) if (key !== 'lab' && physData[key]) add(key, physData[key]);
+
+// On a page: a garage car's data and model (models/<key>.phys.js, .glb.js), fetched when first asked for.
+const loading = {};
+function load(key) {
+  if (key === 'lab' || (specs[key] && (root.CAR_ASSETS || {})[key])) return Promise.resolve();
+  if (!loading[key]) {
+    const script = (src) => new Promise((resolve, reject) => {
+      const s = document.createElement('script');
+      s.src = src; s.onload = resolve;
+      s.onerror = () => { s.remove(); reject(new Error('could not read ' + src)); };
+      document.head.appendChild(s);
+    });
+    loading[key] = Promise.all([script(`models/${key}.phys.js`), script(`models/${key}.glb.js`)])
+      .then(() => add(key, root.CAR_PHYS[key]))
+      .finally(() => { delete loading[key]; });   // (after a failure the next choice tries again)
+  }
+  return loading[key];
+}
 
 const api = {
-  LAB, MDB, specs,
-  keys: order.filter(k => specs[k]),
+  LAB, MDB, specs, add, load,
+  get keys() { return order.filter(k => specs[k]); },
   // a garage car whose model isn't loaded is a mistake, not the lab sedan
   get(key) {
     if (specs[key]) return specs[key];

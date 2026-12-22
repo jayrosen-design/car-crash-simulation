@@ -224,7 +224,7 @@ function simulate(opts) {
     }
   }
   for (let k = 1; k < N - 1; k++) out.relA[k] = (out.relV[k + 1] - out.relV[k - 1]) / (2 * dt);
-  out.tContact = tContact >= 0 ? tContact - t0 : -1;
+  out.tContact = tContact >= 0 ? Math.max(0, tContact - t0) : -1;   // 0: touching before the sled starts
   out.metrics = score(out);
   return out;
 }

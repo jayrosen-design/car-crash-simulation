@@ -31,6 +31,8 @@ const RaceInput = (() => {
   function onKey(e, down) {
     if (e.target && /input|select|textarea/i.test(e.target.tagName)) return;
     const k = e.code;
+    // Enter or Space on a button or link the keyboard focus is on presses that, not the game's own
+    if (down && (k === 'Enter' || k === 'Space') && e.target && e.target.closest && e.target.closest('button, a, summary')) return;
     if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(k)) e.preventDefault();
     if (down) { if (!keys.has(k)) pressed.add(k); keys.add(k); } else keys.delete(k);
   }

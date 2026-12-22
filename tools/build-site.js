@@ -167,6 +167,14 @@ function frame({ file, title, description, head = '', hero, main, tail = '' }) {
 <title>${title} · Car Crash Simulation</title>
 <meta name="description" content="${attr(description)}">
 <meta name="theme-color" content="#06070a">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Car Crash Simulation">
+<meta property="og:title" content="${title} · Car Crash Simulation">
+<meta property="og:description" content="${attr(description)}">
+<meta property="og:url" content="https://car-crash-simulation.vercel.app/${file}">
+<meta property="og:image" content="https://car-crash-simulation.vercel.app/media/poster.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='15' fill='%23111'/%3E%3Cpath d='M16 16V3a13 13 0 0 1 13 13zM16 16v13A13 13 0 0 1 3 16z' fill='%23f5c518'/%3E%3C/svg%3E">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="${FONTS}">
@@ -248,7 +256,7 @@ function physicsPage() {
     </ol>
   </nav>
   <article class="doc">
-<div class="note"><strong>About the numbers</strong> Car Crash Simulation is an independent project for demonstration and teaching. Its physics follows real crash-test practice, but it hasn't been validated against physical crash tests. Use it to compare settings and see trends, not to predict real-world injuries.</div>
+<div class="note"><strong>About the numbers</strong> Car Crash Simulation is an independent project for demonstration and teaching. Its physics follows real crash-test practice, but it isn't a validated model. Compared with public 56&nbsp;km/h barrier tests of three of its cars, 10 of 24 measures fall within the scatter of the real tests; the hits are too hard at first and two of the three peaks are too high. Use it to compare settings and see trends, not to predict real-world injuries.</div>
 ${parts.join('\n')}
   </article>
 </div>`;

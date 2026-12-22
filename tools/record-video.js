@@ -42,11 +42,13 @@ const MEDIA = path.join(ROOT, 'media');
 const arg = (name, def) => { const i = process.argv.indexOf(name); return i > 0 ? process.argv[i + 1] : def; };
 const CHROME = arg('--chrome', 'C:/Program Files/Google/Chrome/Application/chrome.exe');
 const BLENDER = arg('--blender', 'C:/Program Files/Blender Foundation/Blender 5.1/blender.exe');
-const ONLY = ['shots', 'video', 'loop', 'race', 'destruction', 'labs', 'full'].find(k => process.argv.includes(k));
+// (a flag's value isn't a mode: --video race)
+const WORDS = process.argv.slice(2).filter((a, i, all) => !(i > 0 && /^--(chrome|blender|work|takes|format|lab|video)$/.test(all[i - 1])));
+const ONLY = ['shots', 'video', 'loop', 'race', 'destruction', 'labs', 'full'].find(k => WORDS.includes(k));
 const W = 1280, H = 720, FPS = 30, DT = 1000 / FPS;
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 const fileUrl = (name) => 'file:///' + path.join(ROOT, name).replace(/\\/g, '/').replace(/ /g, '%20');
-const pageUrl = (q) => fileUrl('Simulator.html') + (q || '');
+const pageUrl = (q) => fileUrl('Simulator.html') + (q ? q + '&' : '?') + 'quality=high';
 
 // ---------------------------------------------------------------- Chrome over the DevTools protocol
 async function openBrowser() {

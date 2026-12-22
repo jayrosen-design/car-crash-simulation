@@ -74,7 +74,8 @@ const CarModels = (() => {
     if (!b64) return Promise.reject(new Error('No model data for "' + key + '" (models/' + key + '.glb.js not loaded)'));
     const bin = atob(b64), buf = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i);
-    return new Promise((resolve, reject) => gltfLoader().parse(buf.buffer, '', resolve, reject));
+    return new Promise((resolve, reject) => gltfLoader().parse(buf.buffer, '', resolve, reject))
+      .catch((e) => { loader = null; throw e; });   // a failed decoder download stays failed in the loader
   }
 
   // seeded random numbers, so shards and cracks come out the same on every replay
@@ -438,7 +439,7 @@ gl_Position = projectionMatrix * mvPosition;`);
     const depthMat = depthMaterial(uniforms);
     // the body in flat black, deformed like the real thing: hides what glows behind it (scene.js bloom)
     const blackMat = patchSkin(new T.MeshBasicMaterial({ color: 0x000000 }), uniforms, 'posOnly');
-    const matCache = {}, wheelMats = {}, plainMats = {}, frozenMats = {};
+    const matCache = {}, wheelMats = {}, plainMats = {}, frozenMats = {}, shardMats = {};
     const extraInfo = { 'mech:engine': { cls: 'mech', color: [0.09, 0.09, 0.1], metal: 0.6, rough: 0.5 }, 'mech:cover': { cls: 'mech', color: [0.2, 0.21, 0.23], metal: 0.4, rough: 0.4 } };
     const infoOf = (name) => (spec.materials || {})[name] || extraInfo[name] || { cls: 'paint', color: [0.5, 0.5, 0.5], metal: 0, rough: 0.5 };
     let paint = null;   // a body colour set with setPaint (sRGB hex), else the model's own
@@ -583,7 +584,7 @@ gl_Position = projectionMatrix * mvPosition;`);
     let strainMode = false, xray = false;
     const allMats = () => Object.values(matCache).concat(Object.values(wheelMats));
     const xyz = new Float32Array(3 * n);
-    const cabinQ = new T.Quaternion(), qa = new T.Quaternion(), qb = new T.Quaternion(), FLIP = new T.Quaternion().setFromAxisAngle(new T.Vector3(1, 0, 0), Math.PI);
+    const AXLE = new T.Vector3(0, 0, 1), cabinQ = new T.Quaternion(), qa = new T.Quaternion(), qb = new T.Quaternion(), FLIP = new T.Quaternion().setFromAxisAngle(new T.Vector3(1, 0, 0), Math.PI);
     let D = null;   // destruction state for the current result
 
     // ---------------------------------------------------------------- destruction
@@ -644,6 +645,7 @@ gl_Position = projectionMatrix * mvPosition;`);
       const fv = new T.Vector3(ax[3], ax[4], ax[5]), uv = new T.Vector3(ax[6], ax[7], ax[8]), lv = new T.Vector3().crossVectors(fv, uv);
       const nCar = info.normal || [0, 0, 0];
       const nW = new T.Vector3().addScaledVector(fv, nCar[0]).addScaledVector(uv, nCar[1]).addScaledVector(lv, nCar[2]).normalize();
+      const G = D.result.ground, floor = (x, z) => 0.006 + (G ? P.groundHeight(G, x, z) : 0);   // where the pieces land
       const SEG = 7, seg = new Float32Array(count * SEG * 7), nseg = new Uint8Array(count), spin = new Float32Array(4 * count), size = new Float32Array(count);
       const pw = [0, 0, 0];
       for (let i = 0; i < count; i++) {
@@ -659,8 +661,10 @@ gl_Position = projectionMatrix * mvPosition;`);
         for (; k < SEG - 1; k++) {
           const o = (i * SEG + k) * 7;
           seg[o] = tc; seg[o + 1] = p[0]; seg[o + 2] = p[1]; seg[o + 3] = p[2]; seg[o + 4] = v[0]; seg[o + 5] = v[1]; seg[o + 6] = v[2];
-          const y0 = Math.max(0.006, p[1]), th = (v[1] + Math.sqrt(v[1] * v[1] + 2 * GRAV * (y0 - 0.006))) / GRAV;
-          p[0] += v[0] * th; p[1] = 0.006; p[2] += v[2] * th;
+          const fall = (f) => (v[1] + Math.sqrt(v[1] * v[1] + 2 * GRAV * (Math.max(f, p[1]) - f))) / GRAV;
+          let th = fall(floor(p[0], p[2]));
+          if (G) for (let it = 0; it < 3; it++) th = fall(floor(p[0] + v[0] * th, p[2] + v[2] * th));
+          p[0] += v[0] * th; p[2] += v[2] * th; p[1] = floor(p[0], p[2]);
           v[1] = -(v[1] - GRAV * th) * 0.28; v[0] *= 0.5; v[2] *= 0.5;
           tc += th;
           if (Math.hypot(v[0], v[1], v[2]) < 0.35) { k++; break; }
@@ -673,14 +677,16 @@ gl_Position = projectionMatrix * mvPosition;`);
         size[i] = gb.lamp ? 0.012 + r() * 0.018 : 0.006 + r() * 0.011;
       }
       const geo = gb.lamp ? new T.BoxGeometry(1, 0.25, 1) : new T.TetrahedronGeometry(1);
-      const lampInfo = gb.lamp ? infoOf(meshes[0].userData.matName) : null;
-      const mat = gb.lamp
+      // (the materials are kept for the next crash: disposing of the last one would throw its shader away,
+      // to be compiled again in the middle of that crash)
+      const lampInfo = gb.lamp ? infoOf(meshes[0].userData.matName) : null, matKey = gb.lamp ? meshes[0].userData.matName : 'glass';
+      const mat = shardMats[matKey] = shardMats[matKey] || (gb.lamp
         ? new T.MeshStandardMaterial({ color: new T.Color().setRGB(...lampInfo.color, T.LinearSRGBColorSpace), roughness: 0.2, metalness: 0.1, transparent: true, opacity: 0.85, envMap: env })
-        : new T.MeshStandardMaterial({ color: 0xc4dde4, roughness: 0.12, metalness: 0.25, transparent: true, opacity: 0.85, envMap: env, envMapIntensity: 1.4 });
+        : new T.MeshStandardMaterial({ color: 0xc4dde4, roughness: 0.12, metalness: 0.25, transparent: true, opacity: 0.85, envMap: env, envMapIntensity: 1.4 }));
       const im = new T.InstancedMesh(geo, mat, count);
       im.frustumCulled = false; im.visible = false; im.castShadow = false;
       im.instanceMatrix.setUsage(T.DynamicDrawUsage);
-      return { gb, im, count, seg, nseg, spin, size, SEG, rigidBarrier };
+      return { gb, im, count, seg, nseg, spin, size, SEG, rigidBarrier, uneven: !!G };
     }
     // a part that came off (frozen meshes), or a wheel; a broken pane or lamp (shards), or the
     // laminated windshield's crack
@@ -714,7 +720,7 @@ gl_Position = projectionMatrix * mvPosition;`);
         const tRest = S.seg[(i * S.SEG + S.nseg[i] - 1) * 7], ang = S.spin[4 * i + 3] * Math.min(tau, tRest);
         AX.set(S.spin[4 * i], S.spin[4 * i + 1], S.spin[4 * i + 2]);
         QV.setFromAxisAngle(AX, ang);
-        PV.set(x, Math.max(0.004, y), z); SV.setScalar(S.size[i]);
+        PV.set(x, S.uneven ? y : Math.max(0.004, y), z); SV.setScalar(S.size[i]);
         M4.compose(PV, QV, SV);
         S.im.setMatrixAt(i, M4);
       }
@@ -755,6 +761,9 @@ gl_Position = projectionMatrix * mvPosition;`);
           w.group.quaternion.copy(cabinQuat).multiply(new T.Quaternion().setFromAxisAngle(ZAXIS, -w.spin));
         }
       },
+      // the last deformed frame with its nodes moved further (a wreck hit again): X and strain as in
+      // setDeformed; the wheels go with their hubs, turned as they were
+      redent(X, strain) { api.setDeformed(X, null, 0, strain, cabinQ, AXLE); },
       // build the destruction for an impact result: debris meshes, shards, crack origins
       prepareDestruction(result) {
         api.clearDestruction();
@@ -774,10 +783,9 @@ gl_Position = projectionMatrix * mvPosition;`);
         for (; D.nDebris < debris.length && made < maxNew && debris[D.nDebris].t <= tUntil; D.nDebris++, made++) addDebris(debris[D.nDebris]);
         for (; D.nGlass < glass.length && made < maxNew && glass[D.nGlass].t <= tUntil; D.nGlass++, made++) addPane(glass[D.nGlass]);
       },
-      // compile the shaders a crash will need (debris, shards) now, with a dummy break, and draw it
-      // once (some drivers finish a shader only at its first draw), so the first real break doesn't
-      // stall a frame
-      warm(renderer, camera) {
+      // broken for show, with all that a crash can add to the scene (debris, shards, cracks), so it can
+      // be compiled and drawn before the first real one; returns a function that puts it back
+      stage() {
         const X = Float32Array.from(lat.rest), S = new Uint8Array(n), ax = Float32Array.of(0, 0, 0, 1, 0, 0, 0, 1, 0);
         const F = { t: [0, 0.001], pos: [X, X], strain: [S, S], bricks: [new Float32Array(7 * 64), new Float32Array(7 * 64)], axes: [ax, ax] };
         const part = Object.keys(parts).find(k => k.startsWith('DEFORM_'));
@@ -791,13 +799,17 @@ gl_Position = projectionMatrix * mvPosition;`);
         group.visible = true;
         api.prepareDestruction(fake);
         api.updateDestruction(0.0005, 0, 1, 0.5);
-        renderer.compile(root(), camera);
         const culled = [];
         for (const { g } of D.debris) g.traverse((o) => { if (o.isMesh && o.frustumCulled) { o.frustumCulled = false; culled.push(o); } });
+        return () => { for (const o of culled) o.frustumCulled = true; api.clearDestruction(); group.visible = was; };
+      },
+      // compile the shaders a crash will need now, and draw it once (some drivers finish a shader only
+      // at its first draw), so the first real break doesn't stall a frame
+      warm(renderer, camera) {
+        const undo = api.stage();
+        renderer.compile(root(), camera);
         renderer.render(root(), camera);
-        for (const o of culled) o.frustumCulled = true;
-        api.clearDestruction();
-        group.visible = was;
+        undo();
       },
       // the body colour (sRGB hex): the car, and parts that have come off or come off later
       setPaint(hex) {
@@ -843,7 +855,7 @@ gl_Position = projectionMatrix * mvPosition;`);
       clearDestruction() {
         if (!D) return;
         for (const { g } of D.debris) { g.parent && g.parent.remove(g); g.traverse(o => { if (o.isMesh) o.geometry.dispose(); }); }
-        for (const S of D.shards) { S.im.parent && S.im.parent.remove(S.im); S.im.geometry.dispose(); S.im.material.dispose(); S.im.dispose(); }
+        for (const S of D.shards) { S.im.parent && S.im.parent.remove(S.im); S.im.geometry.dispose(); S.im.dispose(); }
         for (const m of bodyMeshes) m.visible = true;
         for (const m of crack.meshes) m.visible = false;
         for (const w of wheels) w.off = false;
@@ -866,7 +878,7 @@ gl_Position = projectionMatrix * mvPosition;`);
       dispose() {
         api.clearDestruction();
         group.traverse((o) => { if (o.isMesh) o.geometry.dispose(); });
-        for (const m of allMats().concat(Object.values(plainMats), Object.values(frozenMats))) m.dispose();
+        for (const m of allMats().concat(Object.values(plainMats), Object.values(frozenMats), Object.values(shardMats))) m.dispose();
         depthMat.dispose(); blackMat.dispose(); nodeTex.dispose();
       },
     };

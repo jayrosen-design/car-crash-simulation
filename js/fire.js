@@ -60,88 +60,219 @@ const CrashFire = (() => {
   function rnd(i, k) { let h = Math.imul(i ^ 0x9e3779b9, 0x85ebca6b) ^ Math.imul(k + 0x27d4eb2f, 0xc2b2ae35); h ^= h >>> 15; h = Math.imul(h, 0x2c1b3c6d); h ^= h >>> 12; return (h >>> 0) / 4294967296; }
   const smooth = (a, b, x) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
 
+  // A sheet of four ragged puffs (2 x 2), made of fractal noise: red and green, which way the surface
+  // faces (so a light can shade it); blue, how dense it is (where fire is hottest); alpha, its shape.
+  // 'flame': more broken up, with holes.
+  const texCache = {};
   function puffTexture(kind) {
-    const S = 128, c = document.createElement('canvas'); c.width = c.height = S;
-    const g = c.getContext('2d');
-    // a cluster of soft blobs: a ragged puff rather than a disc
-    let seed = kind === 'flame' ? 7 : 3;
-    const r = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
-    for (let i = 0; i < (kind === 'flame' ? 9 : 14); i++) {
-      const a = r() * Math.PI * 2, d = r() * S * (kind === 'flame' ? 0.12 : 0.18), x = S / 2 + Math.cos(a) * d, y = S / 2 + Math.sin(a) * d * (kind === 'flame' ? 1.4 : 1), rad = S * (0.18 + r() * 0.16);
-      const gr = g.createRadialGradient(x, y, 0, x, y, rad);
-      gr.addColorStop(0, `rgba(255,255,255,${kind === 'flame' ? 0.55 : 0.38})`); gr.addColorStop(1, 'rgba(255,255,255,0)');
-      g.fillStyle = gr; g.beginPath(); g.arc(x, y, rad, 0, Math.PI * 2); g.fill();
+    if (texCache[kind]) return texCache[kind];
+    const S = 128, W = 2 * S, flame = kind === 'flame', data = new Uint8Array(4 * W * W), h = new Float32Array(S * S);
+    const hash = (x, y, k) => { let v = Math.imul(x, 374761393) ^ Math.imul(y, 668265263) ^ Math.imul(k, 1442695041); v = Math.imul(v ^ (v >>> 13), 1274126177); return ((v ^ (v >>> 16)) >>> 0) / 4294967296; };
+    const vnoise = (x, y, k) => {
+      const i = Math.floor(x), j = Math.floor(y), f = x - i, g = y - j, u = f * f * (3 - 2 * f), w = g * g * (3 - 2 * g);
+      const a = hash(i, j, k), b = hash(i + 1, j, k), c = hash(i, j + 1, k), d = hash(i + 1, j + 1, k);
+      return a + (b - a) * u + (c - a) * w + (a - b - c + d) * u * w;
+    };
+    for (let v = 0; v < 4; v++) {
+      for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+        const px = (x + 0.5) / S * 2 - 1, py = (y + 0.5) / S * 2 - 1, r = Math.hypot(px, py), k = 10 * v + (flame ? 5 : 1);
+        // billows: folded noise at three sizes, over a dome that falls to nothing at the edge
+        let n = 0, amp = 0.55, fr = 2.3;
+        for (let o = 0; o < 4; o++) { n += amp * (1 - Math.abs(2 * vnoise((px + 3) * fr, (py + 3) * fr, k + o) - 1)); amp *= 0.5; fr *= 2.1; }
+        h[y * S + x] = Math.max(0, (1 - r * r) * (0.35 + 1.1 * n) - (flame ? 0.32 : 0.16) - 0.25 * r);
+      }
+      const ox = (v & 1) * S, oy = (v >> 1) * S;
+      for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+        const at = (i, j) => h[Math.max(0, Math.min(S - 1, j)) * S + Math.max(0, Math.min(S - 1, i))];
+        const d = at(x, y), px = (x + 0.5) / S * 2 - 1, py = (y + 0.5) / S * 2 - 1;
+        const nx = px * 0.55 - (at(x + 2, y) - at(x - 2, y)) * 3, ny = py * 0.55 - (at(x, y + 2) - at(x, y - 2)) * 3, l = Math.max(1, Math.hypot(nx, ny));
+        const o = 4 * ((oy + y) * W + ox + x);
+        data[o] = 127.5 + 127.5 * nx / l; data[o + 1] = 127.5 + 127.5 * ny / l; data[o + 2] = 255 * Math.min(1, d * 1.5); data[o + 3] = 255 * smooth(0, flame ? 0.45 : 0.55, d);
+      }
     }
-    const t = new THREE.CanvasTexture(c);
-    t.colorSpace = THREE.SRGBColorSpace;
-    return t;
+    const t = new THREE.DataTexture(data, W, W, THREE.RGBAFormat);
+    t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearMipmapLinearFilter; t.generateMipmaps = true; t.needsUpdate = true;
+    return (texCache[kind] = t);
   }
 
   const VERT = `
 attribute vec3 iPos;
 attribute vec4 iCol;
-attribute vec2 iSize;
+attribute vec4 iSize;   // size, turn, which puff of the sheet, heat
+uniform vec3 sunDir;
 varying vec2 vUv;
 varying vec4 vCol;
+varying vec4 vLit;      // the light's direction across the puff, and up; heat
 void main() {
-  vUv = uv; vCol = iCol;
+  vUv = (uv + vec2(mod(iSize.z, 2.0), floor(iSize.z * 0.5))) * 0.5; vCol = iCol;
   vec4 mv = modelViewMatrix * vec4(iPos, 1.0);
   float c = cos(iSize.y), s = sin(iSize.y);
+  vec3 L = (viewMatrix * vec4(sunDir, 0.0)).xyz;
+  vLit = vec4(c * L.x + s * L.y, c * L.y - s * L.x, L.z, iSize.w);
   mv.xy += vec2(c * position.x - s * position.y, s * position.x + c * position.y) * iSize.x;
   gl_Position = projectionMatrix * mv;
 }`;
+  // how hot gas glows: 0 dark red, 0.5 orange, 1 yellow-white (display values)
+  const RAMP = 'vec3 ramp(float k) { return clamp(vec3(0.25 + 1.6 * k, 1.35 * k * k + 0.12 * k, 1.1 * k * k * k - 0.12), 0.0, 1.0); }';
+  // smoke: shaded by the light, and glowing from inside while it's hot. It thins from its edges in
   const FRAG = `
 uniform sampler2D map;
 varying vec2 vUv;
 varying vec4 vCol;
+varying vec4 vLit;
+${RAMP}
 void main() {
   vec4 t = texture2D(map, vUv);
-  gl_FragColor = vec4(vCol.rgb, vCol.a * t.a);   // colours are given in display (sRGB) values
+  vec2 n = t.rg * 2.0 - 1.0;
+  float lit = dot(vec3(n, sqrt(max(0.0, 1.0 - dot(n, n)))), vLit.xyz);
+  vec3 c = vCol.rgb * (0.95 + 0.55 * lit);
+  float k = vLit.w * (0.35 + 0.95 * t.b);
+  c = mix(c, ramp(k), smoothstep(0.12, 0.5, k));
+  gl_FragColor = vec4(c, vCol.a * t.a);   // colours are given in display (sRGB) values
 }`;
-  // what a glowing sprite adds to the glow layer (scene.js blurs it into a bloom)
+  // flames: they add to what's behind them but cover part of it too, so many together reach the colour
+  // of flame, not white (premultiplied: see `over` in sprites). Burning out from the edges in, hottest where they're densest
+  const FRAG_FLAME = `
+uniform sampler2D map;
+varying vec2 vUv;
+varying vec4 vCol;
+varying vec4 vLit;
+void main() {
+  vec4 t = texture2D(map, vUv);
+  float edge = 0.45 * (1.0 - min(1.0, vCol.a * 1.6)), a = smoothstep(edge, edge + 0.5, t.a);
+  a *= vCol.a;
+  gl_FragColor = vec4(vCol.rgb * mix(vec3(0.95, 0.42, 0.2), vec3(1.1, 1.35, 1.4), t.b) * a, 0.95 * a);
+}`;
+  // what a glowing sprite adds to the glow layer (blurred into a bloom)
   const GLOW_FRAG = `
 uniform sampler2D map;
 uniform float glow;
 varying vec2 vUv;
 varying vec4 vCol;
+varying vec4 vLit;
+${RAMP}
 void main() {
   vec4 t = texture2D(map, vUv);
-  gl_FragColor = vec4(vCol.rgb * vCol.a * t.a * glow, 1.0);
+  float a = vCol.a * t.a;
+  gl_FragColor = vec4(HOT * a * glow, a);
 }`;
-  // camera-facing quads, one instance per particle; drawn on layer 2 (effects), and with glow > 0
-  // also on layer 3 (the glow layer)
-  function sprites(scene, max, additive, tex, order, glow) {
+  /* camera-facing quads, one instance per particle; drawn on layer 2 (effects), and with glow > 0
+   * also on layer 3 (the glow layer). additive: flames (or a plain glow, with a texture of its own),
+   * else smoke. add(x, y, z, size, turn, r, g, b, a, puff, heat): puff picks one of the texture's
+   * four (0-3; the same one all its life), heat (smoke only, 0-1) how much it glows from inside.
+   * opts.sun: the light's direction (default: from above); plain: tex is one picture, not a sheet */
+  function sprites(scene, max, additive, tex, order, glow, opts = {}) {
     const T = THREE, geo = new T.InstancedBufferGeometry();
     const base = new T.PlaneGeometry(1, 1);
     geo.index = base.index; geo.setAttribute('position', base.attributes.position); geo.setAttribute('uv', base.attributes.uv);
-    const pos = new Float32Array(3 * max), col = new Float32Array(4 * max), size = new Float32Array(2 * max);
-    geo.setAttribute('iPos', new T.InstancedBufferAttribute(pos, 3).setUsage(T.DynamicDrawUsage));
-    geo.setAttribute('iCol', new T.InstancedBufferAttribute(col, 4).setUsage(T.DynamicDrawUsage));
-    geo.setAttribute('iSize', new T.InstancedBufferAttribute(size, 2).setUsage(T.DynamicDrawUsage));
+    const pos = new Float32Array(3 * max), col = new Float32Array(4 * max), size = new Float32Array(4 * max);
+    const attr = (name, a, n) => { const A = new T.InstancedBufferAttribute(a, n).setUsage(T.DynamicDrawUsage); geo.setAttribute(name, A); return A; };
+    const A3 = attr('iPos', pos, 3), A4 = attr('iCol', col, 4), AS = attr('iSize', size, 4);
     geo.instanceCount = 0;
-    const mat = new T.ShaderMaterial({ vertexShader: VERT, fragmentShader: FRAG, uniforms: { map: { value: tex } }, transparent: true, depthWrite: false, blending: additive ? T.AdditiveBlending : T.NormalBlending });
+    const vert = opts.plain ? VERT.replace(/vUv = .*?;/, 'vUv = uv;') : VERT, frag = opts.plain ? 'uniform sampler2D map; varying vec2 vUv; varying vec4 vCol; void main() { gl_FragColor = vec4(vCol.rgb, vCol.a * texture2D(map, vUv).a); }' : additive ? FRAG_FLAME : FRAG;
+    const uniforms = { map: { value: tex }, sunDir: { value: new T.Vector3(...(opts.sun || [0.25, 0.95, 0.2])).normalize() } };
+    // colour already times its alpha, over what's behind it (the plain glows: added to it)
+    const over = (add) => ({ transparent: true, depthWrite: false, blending: T.CustomBlending, blendSrc: T.OneFactor, blendDst: add ? T.OneFactor : T.OneMinusSrcAlphaFactor, blendSrcAlpha: T.ZeroFactor, blendDstAlpha: T.OneFactor });
+    const mat = new T.ShaderMaterial(Object.assign({ vertexShader: vert, fragmentShader: frag, uniforms }, additive && !opts.plain ? over(false) : { transparent: true, depthWrite: false, blending: additive ? T.AdditiveBlending : T.NormalBlending }));
     const mesh = new T.Mesh(geo, mat);
     mesh.frustumCulled = false; mesh.renderOrder = order; mesh.layers.set(2);
     scene.add(mesh);
     let glowMesh = null;
     if (glow) {
-      glowMesh = new T.Mesh(geo, new T.ShaderMaterial({ vertexShader: VERT, fragmentShader: GLOW_FRAG, uniforms: { map: { value: tex }, glow: { value: glow } }, transparent: true, depthWrite: false, blending: T.AdditiveBlending }));
-      glowMesh.frustumCulled = false; glowMesh.layers.set(3);
+      glowMesh = new T.Mesh(geo, new T.ShaderMaterial(Object.assign({ vertexShader: vert, fragmentShader: GLOW_FRAG.replace('HOT', additive ? 'vCol.rgb' : 'ramp(vLit.w * (0.35 + 0.95 * t.b)) * smoothstep(0.2, 0.7, vLit.w)'), uniforms: Object.assign({ glow: { value: glow } }, uniforms) }, over(opts.plain))));
+      glowMesh.frustumCulled = false; glowMesh.renderOrder = order; glowMesh.layers.set(3);   // (cool smoke hides the fire behind it here too)
       scene.add(glowMesh);
     }
     let n = 0;
     const show = (on) => { mesh.visible = on; if (glowMesh) glowMesh.visible = on; };
     return {
       begin() { n = 0; },
-      add(x, y, z, s, rot, r, g, b, a) {
+      add(x, y, z, s, rot, r, g, b, a, puff = 0, heat = 0) {
         if (n >= max || a <= 0.002 || s <= 0) return;
-        pos[3 * n] = x; pos[3 * n + 1] = y; pos[3 * n + 2] = z; size[2 * n] = s; size[2 * n + 1] = rot;
-        col[4 * n] = r; col[4 * n + 1] = g; col[4 * n + 2] = b; col[4 * n + 3] = a; n++;
+        const i = 3 * n, j = 4 * n;
+        pos[i] = x; pos[i + 1] = y; pos[i + 2] = z;
+        size[j] = s; size[j + 1] = rot; size[j + 2] = puff; size[j + 3] = heat;
+        col[j] = r; col[j + 1] = g; col[j + 2] = b; col[j + 3] = a; n++;
       },
-      end() { geo.instanceCount = n; for (const k of ['iPos', 'iCol', 'iSize']) geo.attributes[k].needsUpdate = true; show(n > 0); },
+      // (only what's drawn goes to the graphics card)
+      end() {
+        geo.instanceCount = n; show(n > 0);
+        if (n) for (const A of [A3, A4, AS]) { A.clearUpdateRanges(); A.addUpdateRange(0, n * A.itemSize); A.needsUpdate = true; }
+      },
       hide() { geo.instanceCount = 0; show(false); },
       dispose() { scene.remove(mesh); mat.dispose(); if (glowMesh) { scene.remove(glowMesh); glowMesh.material.dispose(); } geo.dispose(); },
     };
+  }
+
+  /* Smoke, dust and flames with a life of their own (the games): a fixed pool, nothing made per frame.
+   * add(kind, x, y, z, vx, vy, vz, size, life, shade, alpha): kind SMOKE (rises, spreads downwind; heat:
+   * it starts as fire), DUST (thrown up, slows, settles), TYRE (hangs low and thins) or FLAME;
+   * shade: how light it is, 0 to 1. When it's full an old
+   * one goes. step(dt, smoke, flames): moves them and adds them to those sprites. tint: the colour of the
+   * light on smoke and dust */
+  const SMOKE = 0, DUST = 1, TYRE = 2, FLAME = 3;
+  function puffs(max, tint = [1, 1, 1]) {
+    const F = 13, D = new Float32Array(F * max), K = new Uint8Array(max), V = new Uint8Array(max), wind = [0.6, 0.3];
+    let n = 0, next = 0, serial = 0;
+    function add(kind, x, y, z, vx, vy, vz, size, life, shade, alpha, heat) {
+      let i = n;
+      if (n < max) n++; else i = next = (next + 1) % max;
+      const o = F * i;
+      D[o] = x; D[o + 1] = y; D[o + 2] = z; D[o + 3] = vx; D[o + 4] = vy; D[o + 5] = vz; D[o + 6] = 0; D[o + 7] = life; D[o + 8] = size;
+      D[o + 9] = Math.random() * 6.283; D[o + 10] = shade; D[o + 11] = alpha; D[o + 12] = heat || 0;
+      K[i] = kind; V[i] = serial++ & 3;
+    }
+    function step(dt, smoke, flames) {
+      for (let i = n - 1; i >= 0; i--) {
+        let o = F * i;
+        const age = (D[o + 6] += dt), life = D[o + 7];
+        if (age >= life) {   // gone: the last one takes its place
+          n--;
+          if (i !== n) { D.copyWithin(o, F * n, F * (n + 1)); K[i] = K[n]; V[i] = V[n]; }
+          continue;
+        }
+        const k = K[i], a = age / life, s = D[o + 8], turn = D[o + 9], g = D[o + 10], al = D[o + 11], ht = D[o + 12], drag = Math.exp(-dt * (k === DUST ? 2.6 : k === TYRE ? 1.9 : k === FLAME ? 0.4 : 0.8));
+        D[o + 3] = wind[0] + (D[o + 3] - wind[0]) * drag; D[o + 5] = wind[1] + (D[o + 5] - wind[1]) * drag;
+        D[o + 4] = k === DUST ? D[o + 4] * drag - 0.25 * dt : k === FLAME ? D[o + 4] : k === TYRE ? 0.25 + (D[o + 4] - 0.25) * drag : 0.75 + (D[o + 4] - 0.75) * (1 - dt * 0.4);
+        D[o] += D[o + 3] * dt; D[o + 1] += D[o + 4] * dt; D[o + 2] += D[o + 5] * dt;
+        const x = D[o], y = D[o + 1], z = D[o + 2], rot = turn + (turn - 3.14) * 0.12 * age;
+        if (k === FLAME) {
+          const cg = a < 0.2 ? 0.86 - a * 1.2 : 0.62 - 0.5 * a;
+          flames.add(x, y, z, s * (a < 0.25 ? 0.6 + 1.6 * a : 1 - 0.55 * (a - 0.25)), rot, 1, Math.max(0.08, cg), Math.max(0, a < 0.15 ? 0.5 - a * 2.6 : 0.1 * (1 - a)), (a < 0.1 ? a / 0.1 : 1 - (a - 0.1) / 0.9) * al, V[i]);
+          continue;
+        }
+        const inn = Math.min(1, a * (k === SMOKE ? 9 : 14)), out = 1 - a, grow = k === SMOKE ? 1 + a * 3.2 : k === TYRE ? 1 + 3.4 * Math.sqrt(a) : 1 + 2.4 * Math.sqrt(a);
+        const hot = ht > 0 ? ht * Math.max(0, 1 - a * 3.5) : 0;
+        smoke.add(x, y, z, s * grow, rot, g * tint[0], g * tint[1], g * tint[2] * (k === DUST ? 0.86 : 1), al * inn * (k === SMOKE ? Math.sqrt(out) : out), V[i], hot);
+      }
+    }
+    return { add, step, clear() { n = 0; }, get n() { return n; } };
+  }
+
+  /* The wheels of a car being driven (race/vehicle.js; the games): a sliding tyre leaves rubber on the
+   * road and smokes, more the harder and faster it slides. add: a puffs pool's; marks: FX.Marks, where
+   * the car has ribbons id to id + 3; detail: 0 to 1 */
+  function tyres(add, marks, c, id, dt, groundAt, detail) {
+    if (c.kind !== 'car' && c.kind !== 'bike') return;
+    const cs = Math.cos(c.h), sn = Math.sin(c.h), v = c.speed, bike = c.kind === 'bike', R = Math.random;
+    for (let i = 0; i < 4; i++) {
+      const w = c.wheels[i], skid = w.skid || 0;
+      if (skid < 0.16 || v < 2.5 || c.air || (bike && (i & 1))) { marks.lift(id + i); continue; }
+      const lz = bike ? 0 : w.z, x = c.x + cs * w.x - sn * lz, z = c.z + sn * w.x + cs * lz, y = groundAt(x, z).h;
+      marks.lay(id + i, x, y + 0.012, z, 0.21, 0.3 + 0.6 * skid);
+      if (R() < dt * 26 * skid * Math.min(1, v / 10) * detail)
+        add(TYRE, x, y + 0.15, z, c.vx * 0.3 + R() - 0.5, 0.5 + 0.4 * R(), c.vz * 0.3 + R() - 0.5, 0.45 + 0.35 * R(), 1 + 1.1 * R(), 0.8 + 0.12 * R(), 0.1 + 0.24 * skid);
+    }
+  }
+  // flames from a car's exhausts under boost, longest as it comes in
+  function exhaust(add, c, S, dt, detail) {
+    if (!c.boosting || S.rig) return;
+    const cs = Math.cos(c.h), sn = Math.sin(c.h), back = S.xMin - c.cgX - 0.05, R = Math.random;
+    for (let n = dt * 110 * detail; n > 0; n--) {
+      if (n < 1 && R() > n) break;
+      const l = (R() < 0.5 ? -1 : 1) * S.width * 0.3, out = 5 + 5 * R();
+      add(FLAME, c.x + cs * back - sn * l, c.y + 0.32, c.z + sn * back + cs * l, c.vx - cs * out, 0.1, c.vz - sn * out, (0.27 + 0.15 * R()) * (1 + 0.8 * c.kick), 0.07 + 0.06 * R() + 0.06 * c.kick, 0, 0.9);
+    }
   }
 
   function Effects(scene) {
@@ -194,7 +325,7 @@ void main() {
             const a = age / life, r1 = rnd(n, em.seed + 1), r2 = rnd(n, em.seed + 2), r3 = rnd(n, em.seed + 3);
             const x = em.p[0] + (r1 - 0.5) * 0.5 + wind[0] * age * 0.6 + (r2 - 0.5) * age * 0.5, z = em.p[2] + (r3 - 0.5) * 0.5 + wind[2] * age * 0.6 + (r1 - 0.5) * age * 0.4;
             const y = em.p[1] + age * (1.0 - 0.2 * age) + r2 * 0.1;
-            steamS.add(x, y, z, 0.2 + a * 0.9, r3 * 6.28 + age * 0.4, 0.93, 0.94, 0.95, 0.26 * Math.sin(Math.PI * Math.min(1, a * 1.15)) * (1 - a * 0.4));
+            steamS.add(x, y, z, 0.2 + a * 0.9, r3 * 6.28 + age * 0.4, 0.93, 0.94, 0.95, 0.34 * Math.sin(Math.PI * Math.min(1, a * 1.15)) * (1 - a * 0.4), n & 3);
           }
           continue;
         }
@@ -218,7 +349,7 @@ void main() {
           // white-yellow core -> orange -> deep red, fading
           const cr = 1.0, cg = a < 0.2 ? 0.82 - a * 1.2 : 0.58 - 0.5 * a, cb = a < 0.15 ? 0.45 - a * 2.4 : 0.08 * (1 - a);
           const alpha = (a < 0.1 ? a / 0.1 : 1 - (a - 0.1) / 0.9) * 0.55 * (0.5 + 0.5 * Iflame);
-          flames.add(x, y, z, size, r4 * 6.28 + age * (r1 - 0.5) * 3, cr, Math.max(0.05, cg), Math.max(0, cb), alpha);
+          flames.add(x, y, z, size, r4 * 6.28 + age * (r1 - 0.5) * 3, cr, Math.max(0.05, cg), Math.max(0, cb), alpha, n & 3);
           lx += x * alpha; ly += y * alpha; lz += z * alpha; lw += alpha;
         }
         // smoke: dark and sooty, rising and spreading downwind
@@ -233,7 +364,7 @@ void main() {
           const z = em.p[2] + (r3 - 0.5) * w * 2 + wind[2] * age * (0.4 + 0.5 * a) + (r1 - 0.5) * age * 0.4;
           const y = em.p[1] + 0.5 + age * rise * (1 - 0.25 * a);
           const g = 0.09 + 0.12 * a + 0.08 * r2 * (1 - Ib);   // darker when the fire is big
-          smoke.add(x, y, z, (0.3 + 0.25 * r1) * (1 + a * 3) * (0.6 + 0.4 * Ib), r3 * 6.28 + age * (r2 - 0.5) * 0.6, g, g * 0.96, g * 0.93, 0.5 * Math.sin(Math.PI * Math.min(1, a * 1.1 + 0.05)) * (1 - 0.5 * a));
+          smoke.add(x, y, z, (0.3 + 0.25 * r1) * (1 + a * 3) * (0.6 + 0.4 * Ib), r3 * 6.28 + age * (r2 - 0.5) * 0.6, g, g * 0.96, g * 0.93, 0.6 * Math.sin(Math.PI * Math.min(1, a * 1.1 + 0.05)) * (1 - 0.5 * a), n & 3, 0.55 * Ib * Math.max(0, 1 - a * 6));
         }
         // embers: sparks lifted by the flames
         const Re = 16, lifeE = 2.2;
@@ -272,8 +403,8 @@ void main() {
     return [['After the crash', `${after.toFixed(1)} s`], fire ? ['Engine bay', lv.fire > 0.02 ? (lv.fire < 0.9 ? 'fire spreading' : 'on fire') : 'smoking', 'bad'] : ['Radiator', 'venting steam']];
   }
 
-  // (sprites and puffTexture: also used by the Destruction mode's explosions and burning wrecks)
-  const api = { ENGINE_BACK, RADIATOR, T_SMOKE, T_FLAME, T_FULL, assess, describe, liveRows, Effects, sprites, puffTexture };
+  // (sprites, puffTexture and puffs: also used by the games' explosions, smoke and dust)
+  const api = { ENGINE_BACK, RADIATOR, T_SMOKE, T_FLAME, T_FULL, assess, describe, liveRows, Effects, sprites, puffTexture, puffs, tyres, exhaust, SMOKE, DUST, TYRE, FLAME };
   if (typeof module === 'object' && module.exports) module.exports = api;
   return api;
 })();

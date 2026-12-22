@@ -6,7 +6,7 @@
  * and the music's hits come from the same shot list.
  *
  * The crashes are the simulator's own runs with the GPU (WebGPU) solver, except the brick wall,
- * which the GPU solver doesn't handle (it runs on the CPU, as it does in the app). The recorder
+ * which runs on the CPU. The recorder
  * drives each replay frame by frame: it sets the replay speed (the trailer's own bullet-time) and
  * the camera, and lays the titles, the colour grade and the flashes over the page before each
  * capture. Approach shots are taken while the cars drive in: every approach frame is drawn once
@@ -31,7 +31,7 @@ const SCENES = {
   overlap: '?lab=overlap&solver=gpu&overlap=small&barrier=rigid&mph=50',
   side: '?lab=side&solver=gpu&impactor=mdb&steel=mild',
   restraint: '?lab=restraint&solver=gpu',
-  brick: '?preset=brick&vehicle=lexus&speed=120&damage=dramatic',   // no GPU solver for the wall
+  brick: '?preset=brick&vehicle=lexus&speed=120&damage=dramatic',   // on the CPU
 };
 
 // ---------------------------------------------------------------- cameras
@@ -355,8 +355,8 @@ function speedAt(sh, i) {
 // where frame f goes as f<00000>.jpg, log: progress output, only: record just the shots it
 // accepts, clean: the colour grade alone, without titles, readouts or flashes (the home page's
 // background loop). shots, total: another shot list (square only; tools/full-trailer.js) on a
-// timeline `total` frames long, every frame of it a shot.
-async function record(b, { open, framesDir, log, only, clean, square, shots: list, total }) {
+// timeline `total` frames long, every frame of it a shot; scenes: more scenes ({ name: query }) for it.
+async function record(b, { open, framesDir, log, only, clean, square, shots: list, total, scenes }) {
   const S = list || SHOTS, TOTAL = total || TRAILER_TOTAL;
   if (list && !square) throw new Error('another shot list is filmed square');
   const overlay = square ? () => ({}) : clean ? (f) => S.find((x) => f >= x.f && f < x.f + x.n).kind === 'card' ? { black: 1 } : { grade: true } : overlayAt;
@@ -381,7 +381,7 @@ async function record(b, { open, framesDir, log, only, clean, square, shots: lis
   }
 
   const want = only || (() => true);
-  for (const [scene, query] of Object.entries(SCENES)) {
+  for (const [scene, query] of Object.entries(Object.assign({}, SCENES, scenes))) {
     const shots = S.filter((s) => s.scene === scene && want(s));
     if (!shots.length) continue;
     const t0 = Date.now();

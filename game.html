@@ -4,6 +4,15 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
 <title>Race · Car Crash Simulation</title>
+<meta name="description" content="A street race in the browser where every big crash is solved by a crash physics engine: slam rivals off the road and watch the wreck in slow motion.">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Car Crash Simulation">
+<meta property="og:title" content="Race · Car Crash Simulation">
+<meta property="og:description" content="A street race in the browser where every big crash is solved by a crash physics engine: slam rivals off the road and watch the wreck in slow motion.">
+<meta property="og:url" content="https://car-crash-simulation.vercel.app/race">
+<meta property="og:image" content="https://car-crash-simulation.vercel.app/media/race-poster.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='15' fill='%23111'/%3E%3Cpath d='M16 16V3a13 13 0 0 1 13 13zM16 16v13A13 13 0 0 1 3 16z' fill='%23f5c518'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="css/game.css">
 <script type="importmap">
 { "imports": {
@@ -75,6 +84,7 @@
       <button type="button" id="btn-start" class="btn primary big">Start race <small>Enter · A</small></button>
       <button type="button" id="btn-solver" class="btn solver">Crash physics: <b>CPU</b></button>
       <button type="button" id="btn-sfx" class="btn solver">Sound effects: <b>Recorded</b></button>
+      <button type="button" id="btn-quality" class="btn solver">Picture: <b>Auto</b></button>
       <details class="sel-keys">
         <summary>Controls</summary>
         <table class="keys">
@@ -211,12 +221,13 @@
 <script src="media/race/assets.js"></script>
 <script src="media/sfx/sounds.js"></script>
 <script src="js/music.js"></script>
+<script src="js/quality.js"></script>
 <script>Music.bindButton(document.getElementById('btn-music')); Music.bindPicker(document.getElementById('btn-song'));   // the pause menu's music switch and song (js/music.js)</script>
 <script type="module">
   // three.js is an ES module from the CDN; the game's scripts are classic scripts so the page also
   // works when opened straight from disk (file://). The standalone build embeds them as
   // text/x-inline blocks.
-  const APP_SCRIPTS = ['js/fx.js', 'js/fire.js', 'js/carmodel.js', 'js/rigmodel.js', 'js/race/input.js', 'js/race/crash.js', 'js/race/render.js', 'js/race/smoke.js', 'js/race/game.js'];
+  const APP_SCRIPTS = ['js/fx.js', 'js/fire.js', 'js/carmodel.js', 'js/rigmodel.js', 'js/race/input.js', 'js/race/crash.js', 'js/post.js', 'js/race/render.js', 'js/race/smoke.js', 'js/race/game.js'];
   try {
     const THREE = await import('three');
     const { GLTFLoader } = await import('three/addons/loaders/GLTFLoader.js');

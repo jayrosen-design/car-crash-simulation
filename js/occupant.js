@@ -2,20 +2,21 @@
  *
  * The frontal dummy sits in a seat that follows the cabin acceleration pulse from the vehicle
  * simulation. It is a 3D multibody of 15 particles (pelvis, torso, compliant sternum, neck, head,
- * legs) with joint springs, a 3-point belt with pretensioner and force limiter, a driver airbag,
+ * legs) with joint springs, plus arms hung from its shoulders, a 3-point belt with pretensioner and force limiter, a driver airbag,
  * and contacts with the steering wheel, windshield, roof, A-pillar, door, knee bolster and toe pan.
  * Those parts of the cabin move as the structure deforms (opts.cabin, from physics.js cabinInput),
  * so intrusion pushes into the dummy; the dummy's forces are not fed back into the car.
  *
  * Channels are filtered per SAE J211 and scored with FMVSS 208-style criteria (HIC15, chest 3 ms
  * clip, chest deflection, Nij, neck tension/compression, femur force), plus the viscous criterion
- * VC for the chest's soft tissue. Illustrative, not a validated dummy.
+ * VC for the chest's soft tissue and UN R94's tibia index. Illustrative, not a validated dummy.
  */
 (function (root) {
 'use strict';
 
 const G = 9.81;
-const LIMITS = { hic15: 700, chest3ms: 60, chestDefl: 63, vc: 1.0, nij: 1.0, neckTension: 4170, neckCompression: 4000, femur: 10000 };
+const LIMITS = { hic15: 700, chest3ms: 60, chestDefl: 63, vc: 1.0, nij: 1.0, neckTension: 4170, neckCompression: 4000, femur: 10000, tibiaIndex: 1.3, tibia: 8000 };
+const TIBIA_M = 225, TIBIA_F = 35900;   // the tibia index's critical bending moment (Nm) and compression (N)
 
 // SAE J211-1 channel frequency class filter: 2-pole Butterworth run forward then backward
 // (phaseless, 4-pole). Ends are padded with an odd reflection to limit start-up transients.
@@ -82,8 +83,14 @@ const PELVIS = [HL, HR, SAC], TORSO = [SAC, THX, T1, SHL, SHR], HEAD = [OC, HF, 
 const pairs = (ids) => { const o = []; for (let a = 0; a < ids.length; a++) for (let b = a + 1; b < ids.length; b++) o.push([ids[a], ids[b]]); return o; };
 const LINKS = [...pairs(PELVIS), ...pairs(TORSO), [T1, OC], ...pairs(HEAD), [HL, KL], [HR, KR], [KL, AL], [KR, AR]];
 const FEMUR = [LINKS.findIndex(([a, b]) => a === HL && b === KL), LINKS.findIndex(([a, b]) => a === HR && b === KR)];
+const TIBIA = [LINKS.findIndex(([a, b]) => a === KL && b === AL), LINKS.findIndex(([a, b]) => a === KR && b === AR)];
+// The arms: an elbow and a hand hung from each shoulder. They follow the torso and don't pull back on
+// it (their mass is counted in its shoulders), so the injury measures don't depend on them.
+const ARM = { mass: [1.8, 1.4], upper: 0.29, fore: 0.29, r: 0.045, grip: 400 };   // kg, m, m, m, N each hand holds on with
 const STERNUM_A = 0.21, STERNUM_B = 0.165;   // sternum rest point along / ahead of the spine from the sacrum (m)
 const HEAD_R = 0.10, CHEST_R = 0.09, KNEE_R = 0.06, FOOT_R = 0.07, FOOT_L = 0.13;
+const ANKLE = { k: 40, stop: 35 * Math.PI / 180, kStop: 600 };   // Nm/rad, rad either way, Nm/rad past the stop
+const HIP_STOP = 1.9;                         // rad from the seated thigh: a little past straight. Without a stop a leg could fold back to pi, where the angle's axis flips
 const TOE_PAN = 60 * Math.PI / 180;           // toe pan angle up from the floor
 const BAG_K = 1.6e4, BAG_K3 = 3e5, BAG_C = 300;  // driver airbag on the head: pressure stiffness (linear, cubic), venting damping
 const BAG_TORSO = 1.5;                         // the same on each chest and shoulder point, scaled for their larger contact
@@ -129,6 +136,24 @@ function restPose() {
   set(KL, kx, ky, -0.11); set(KR, kx, ky, 0.11);
   set(AL, kx + 0.42 * Math.sin(ts), ky - 0.42 * Math.cos(ts), -0.12); set(AR, kx + 0.42 * Math.sin(ts), ky - 0.42 * Math.cos(ts), 0.12);
   return P;
+}
+
+// where each hand holds the steering wheel: just above the middle of the rim (s: -1 left, 1 right)
+function gripPoint(hub, col, s) {
+  const up = unit([-col[1] * col[0], 1 - col[1] * col[1], -col[1] * col[2]]), across = cross(up, col);
+  return [0, 1, 2].map(c => hub[c] + 0.03 * col[c] + 0.05 * up[c] + s * 0.18 * across[c]);
+}
+// The arms of a dummy in pose P with its hands on the wheel (or as far toward it as they reach) and
+// its elbows down: [x, y, z] of the left elbow and hand, then the right
+function armsRest(P, hub, col) {
+  const out = new Float64Array(12);
+  [SHL, SHR].forEach((i, k) => {
+    const s = k ? 1 : -1, sh = [P[3 * i], P[3 * i + 1], P[3 * i + 2]], g = gripPoint(hub, col, s), d = [g[0] - sh[0], g[1] - sh[1], g[2] - sh[2]];
+    const L = Math.min(Math.hypot(d[0], d[1], d[2]), ARM.upper + ARM.fore - 1e-3), n = unit(d), pole = [0, -1, 0.5 * s], pn = dot(pole, n), b = unit([0, 1, 2].map(c => pole[c] - pn * n[c]));
+    const x = (ARM.upper * ARM.upper - ARM.fore * ARM.fore + L * L) / (2 * L), h = Math.sqrt(Math.max(0, ARM.upper * ARM.upper - x * x));
+    for (let c = 0; c < 3; c++) { out[6 * k + c] = sh[c] + x * n[c] + h * b[c]; out[6 * k + 3 + c] = sh[c] + L * n[c]; }
+  });
+  return out;
 }
 
 // small vector helpers on [x, y, z] arrays
@@ -209,9 +234,22 @@ function simulate(pulse, opts) {
     const cf = dot(c, f), u = unit([c[0] - cf * f[0], c[1] - cf * f[1], c[2] - cf * f[2]]);
     return { f, u, l: cross(f, u) };
   }
-  function neckFrame(T) {   // along the neck, with the torso's lateral axis
+  // along the neck, with the torso's lateral axis. A neck bent over to the side comes to lie along that axis
+  // and its projection spins about the neck: the head then seems to twist by radians in a step, and the
+  // joint answered with 100-400 kN. So past 0.7 the axis goes over (by 0.9) to the one carried along with the
+  // neck, turned as the neck itself has turned from rest.
+  function neckFrame(T) {
     const u = unit([P[3 * OC] - P[3 * T1], P[3 * OC + 1] - P[3 * T1 + 1], P[3 * OC + 2] - P[3 * T1 + 2]]);
-    const lu = dot(T.l, u), l = unit([T.l[0] - lu * u[0], T.l[1] - lu * u[1], T.l[2] - lu * u[2]]);
+    const lu = dot(T.l, u), side = Math.abs(lu);
+    let l = unit([T.l[0] - lu * u[0], T.l[1] - lu * u[1], T.l[2] - lu * u[2]]);
+    if (side > 0.7) {
+      const n0 = toWorld(T, neck0), th = turn(n0, u), a = Math.hypot(th[0], th[1], th[2]), w = Math.min(1, (side - 0.7) / 0.2);
+      if (a > 1e-9) {
+        const k = [th[0] / a, th[1] / a, th[2] / a], kl = dot(k, T.l), c = cross(k, T.l), cs = Math.cos(a), sn = Math.sin(a);
+        const q = [0, 1, 2].map(i => (1 - w) * l[i] + w * (T.l[i] * cs + c[i] * sn + k[i] * kl * (1 - cs))), qu = dot(q, u);
+        l = unit([q[0] - qu * u[0], q[1] - qu * u[1], q[2] - qu * u[2]]);
+      }
+    }
     return { f: cross(u, l), u, l };
   }
   const centroid = (ids) => { let m = 0; const c = [0, 0, 0]; for (const i of ids) { m += MASS[i]; for (let d = 0; d < 3; d++) c[d] += MASS[i] * P[3 * i + d]; } return [c[0] / m, c[1] / m, c[2] / m]; };
@@ -254,6 +292,10 @@ function simulate(pulse, opts) {
     return e > 0 ? k * e : 0;
   }
   const PC = { headWheel: { set: 0 }, stnWheel: { set: 0 }, thxWheel: { set: 0 }, t1Wheel: { set: 0 }, ws: { set: 0 }, roof: { set: 0 }, pillar: { set: 0 }, kneeL: { set: 0 }, kneeR: { set: 0 } };
+  // the torso's points that can reach the windshield and the roof, and their radii. T1 has the neck's, not the
+  // 12 cm the top of the chest shows the wheel: a ball that size holds most of the neck, and caught the roof 6 cm early
+  const UPPER = [[T1, 0.06], [SHL, 0.08], [SHR, 0.08], [STN, CHEST_R]];
+  PC.upperWs = UPPER.map(() => ({ set: 0 })); PC.upperRoof = UPPER.map(() => ({ set: 0 }));
 
   // ---- the cabin around the dummy: rest layout, moved by the deforming structure (opts.cabin)
   const REST = {
@@ -334,9 +376,10 @@ function simulate(pulse, opts) {
   let sbL0 = 0, lapL0 = 0, prePulled = 0;
 
   // joint rest geometry, from the rest pose
-  const PF0 = pelvisFrame(), TF0 = torsoFrame(), HF0 = headFrame(), NF0 = neckFrame(TF0);
-  const lumbar0 = relFrame(PF0, TF0), upper0 = relFrame(NF0, HF0);
+  const TF0 = torsoFrame();
   const neck0 = [dot(sub(OC, T1), TF0.f), dot(sub(OC, T1), TF0.u), dot(sub(OC, T1), TF0.l)].map(v => v / linkLen[LINKS.findIndex(([a, b]) => a === T1 && b === OC)]);
+  const PF0 = pelvisFrame(), HF0 = headFrame(), NF0 = neckFrame(TF0);
+  const lumbar0 = relFrame(PF0, TF0), upper0 = relFrame(NF0, HF0);
   const femur0 = [[HL, KL], [HR, KR]].map(([h, k]) => { const d = unit(sub(k, h)); return [dot(d, PF0.f), dot(d, PF0.u), dot(d, PF0.l)]; });
   const knee0 = [[HL, KL, AL], [HR, KR, AR]].map(([h, k, a]) => Math.acos(dot(unit(sub(k, h)), unit(sub(a, k)))));
   function sub(b, a) { return [P[3 * b] - P[3 * a], P[3 * b + 1] - P[3 * a + 1], P[3 * b + 2] - P[3 * a + 2]]; }
@@ -345,11 +388,67 @@ function simulate(pulse, opts) {
   const prev = {};   // joint angles last step, for the damping rates
   const rate = (key, v) => { const r = key in prev ? (v - prev[key]) / dt : 0; prev[key] = v; return r; };
 
+  // the arms: positions of both elbows and hands, and whether each hand still holds the wheel
+  const A = armsRest(P, S.hub.p, S.col), AV = new Float64Array(12), AF = new Float64Array(12), Ap = new Float64Array(12), holds = [true, true];
+  const reach = [0, 1].map(k => { const g = gripPoint(S.hub.p, S.col, k ? 1 : -1); return [0, 1, 2].map(c => A[6 * k + 3 + c] - g[c]); });
+  const armWheel = [0, 1].map(() => ({ set: 0 }));
+  function armForces(t, ac, gv, bag, wheel) {
+    const load = intF, push = (j, n, pen, k, damp) => {   // a surface with outward normal n, pressed in by pen
+      if (pen <= 0) return;
+      const vn = AV[3 * j] * n[0] + AV[3 * j + 1] * n[1] + AV[3 * j + 2] * n[2], F = Math.max(0, k * pen - damp * vn);
+      for (let c = 0; c < 3; c++) AF[3 * j + c] += F * n[c];
+    };
+    for (let j = 0; j < 4; j++) {
+      const m = ARM.mass[j % 2], q = [A[3 * j], A[3 * j + 1], A[3 * j + 2]], v = [AV[3 * j], AV[3 * j + 1], AV[3 * j + 2]], k = j >> 1;
+      // gravity and the car's deceleration, with joints stiff enough to hold the arm up, as a dummy's are set
+      const sh = k ? SHR : SHL, rel = [0, 1, 2].map(c => v[c] - V[3 * sh + c]), hold = 1.5 * m * G * Math.tanh(Math.hypot(rel[0], rel[1], rel[2]) / 0.1), nr = unit(rel);
+      for (let c = 0; c < 3; c++) AF[3 * j + c] = m * (gv[c] - ac[c]) - hold * nr[c];
+      // the torso and thighs, as capsules
+      for (const [a, b, r] of [[SAC, T1, 0.14], [HL, KL, 0.075], [HR, KR, 0.075]]) {
+        const pa = pt(a), ab = sub(b, a), s = Math.max(0, Math.min(1, dot([q[0] - pa[0], q[1] - pa[1], q[2] - pa[2]], ab) / dot(ab, ab)));
+        const d = [0, 1, 2].map(c => q[c] - pa[c] - s * ab[c]), dl = Math.hypot(d[0], d[1], d[2]);
+        if (dl > 1e-6) push(j, [d[0] / dl, d[1] / dl, d[2] / dl], r + ARM.r - dl, 2e4, 60);
+      }
+      if (j % 2 && holds[k]) {
+        const g = gripPoint(S.hub.p, S.col, k ? 1 : -1), F = [0, 1, 2].map(c => 2e4 * (g[c] + reach[k][c] - q[c]) - 100 * (v[c] - S.hub.v[c]));
+        if (bag && Math.hypot(F[0], F[1], F[2]) > ARM.grip) holds[k] = false;
+        else for (let c = 0; c < 3; c++) AF[3 * j + c] += F[c];
+      }
+      if (!bag) continue;
+      const fb = bag(q, v, ARM.r, 0.3), fw = holds[k] ? [0, 0, 0] : wheel(armWheel[k], q, v, ARM.r, 2e4, 60, 1e9, 0);
+      for (let c = 0; c < 3; c++) AF[3 * j + c] += fb[c] + fw[c];
+      // the car: dash, windshield, roof, door, seat back
+      const top = S.wsLow.p[1] - 0.04, px = q[0] + ARM.r - S.knee.p[0], py = top + ARM.r - q[1];
+      if (px > 0 && py > 0) { if (px < py) push(j, [-1, 0, 0], px, 2e4, 60); else push(j, [0, 1, 0], py, 2e4, 60); }
+      const a = S.wsLow.p, b = S.wsHigh.p, n = unit([a[1] - b[1], b[0] - a[0], 0]), w = n[0] > 0 ? [-n[0], -n[1], 0] : n;
+      push(j, w, ARM.r - dot([q[0] - a[0], q[1] - a[1], 0], w), 2e4, 60);
+      push(j, [0, -1, 0], q[1] + ARM.r - S.roof.p[1], 2e4, 60);
+      push(j, [0, 0, 1], doorAt(q[1]) - q[2] + ARM.r, 2e4, 60);
+      push(j, sb, sbD0[0] + 0.02 - dot(q, sb), 2e4, 60);
+    }
+    intF = load;   // only the body's own contacts count
+  }
+  function moveArms(damp) {
+    for (let i = 0; i < 12; i++) {
+      AV[i] = (AV[i] + AF[i] / ARM.mass[Math.floor(i / 3) % 2] * dt) * (1 - damp * dt);
+      Ap[i] = A[i]; A[i] += AV[i] * dt;
+    }
+    for (let it = 0; it < 8; it++) for (let k = 0; k < 2; k++) {
+      const e = 6 * k, h = e + 3, sh = 3 * (k ? SHR : SHL), w0 = 1 / ARM.mass[0], w1 = 1 / ARM.mass[1];
+      let d = [A[e] - P[sh], A[e + 1] - P[sh + 1], A[e + 2] - P[sh + 2]], l = Math.hypot(d[0], d[1], d[2]);
+      for (let c = 0; c < 3; c++) A[e + c] -= d[c] * (1 - ARM.upper / l);
+      d = [A[h] - A[e], A[h + 1] - A[e + 1], A[h + 2] - A[e + 2]]; l = Math.hypot(d[0], d[1], d[2]);
+      for (let c = 0; c < 3; c++) { const s = d[c] * (1 - ARM.fore / l) / (w0 + w1); A[e + c] += w0 * s; A[h + c] -= w1 * s; }
+    }
+    for (let i = 0; i < 12; i++) AV[i] = (A[i] - Ap[i]) / dt;
+  }
+  const doorAt = (y) => S.door.p[2] + (S.doorHead.p[2] - S.door.p[2]) * Math.max(0, Math.min(1, (y - 0.30) / 0.32));
+
   // force evaluation
-  let headExt = [0, 0, 0], sbT = 0, lapT = 0, defl = 0, myUpper = 0, headHit = 0, hitSurf = '', hitP = null, intF = 0, kneeF = [0, 0];
+  let headExt = [0, 0, 0], sbT = 0, lapT = 0, defl = 0, myUpper = 0, headHit = 0, hitSurf = '', hitP = null, intF = 0, kneeF = [0, 0], kneeM = [0, 0], ankleM = [0, 0];
   function forces(t, ac, gv, settling) {
     for (let i = 0; i < NP; i++) for (let d = 0; d < 3; d++) Fo[3 * i + d] = MASS[i] * (gv[d] - ac[d]);
-    headExt = [0, 0, 0]; headHit = 0; intF = 0; kneeF = [0, 0];
+    headExt = [0, 0, 0]; headHit = 0; intF = 0; kneeF = [0, 0]; kneeM = [0, 0]; ankleM = [0, 0];
     const PF = pelvisFrame(), TF = torsoFrame(), HFm = headFrame(), NF = neckFrame(TF);
 
     // lumbar spine: the torso against the pelvis, stiffening toward its stops (forward bending is
@@ -388,7 +487,8 @@ function simulate(pulse, opts) {
     [[HL, KL, AL], [HR, KR, AR]].forEach(([h, k, a], s) => {
       const d0 = unit(toWorld(PF, femur0[s])), d = unit(sub(k, h)), th = turn(d0, d);
       const thr = [rate('hx' + s, th[0]), rate('hy' + s, th[1]), rate('hz' + s, th[2])];
-      const tw = [-30 * th[0] - 2 * thr[0], -30 * th[1] - 2 * thr[1], -30 * th[2] - 2 * thr[2]];
+      const turned = Math.hypot(th[0], th[1], th[2]), kh = 30 + (turned > HIP_STOP ? 2000 * (1 - HIP_STOP / turned) : 0);
+      const tw = [-kh * th[0] - 2 * thr[0], -kh * th[1] - 2 * thr[1], -kh * th[2] - 2 * thr[2]];
       linkTorque(h, k, tw); bodyTorque(PELVIS, [-tw[0], -tw[1], -tw[2]]);
       const ds = unit(sub(a, k)), ax = cross(d, ds), al = Math.hypot(ax[0], ax[1], ax[2]);
       if (al > 1e-9) {
@@ -397,6 +497,7 @@ function simulate(pulse, opts) {
         if (phi < 0.15) tk += 400 * (0.15 - phi);   // the knee straightens no further
         const tv = [ax[0] / al * tk, ax[1] / al * tk, ax[2] / al * tk];
         linkTorque(k, a, tv); linkTorque(h, k, [-tv[0], -tv[1], -tv[2]]);
+        kneeM[s] = tk;
       }
     });
 
@@ -452,7 +553,7 @@ function simulate(pulse, opts) {
       }
     });
     const tn = [-Math.sin(TOE_PAN), Math.cos(TOE_PAN), 0], tt = [Math.cos(TOE_PAN), Math.sin(TOE_PAN), 0];   // toe pan normal, and up its slope
-    for (const a of [AL, AR]) {
+    [[KL, AL], [KR, AR]].forEach(([k, a], s) => {
       const penF = I.floorY + FOOT_R - P[3 * a + 1];
       if (penF > 0) {
         const Fy = Math.max(0, 8e4 * penF - 600 * V[3 * a + 1]);
@@ -465,10 +566,13 @@ function simulate(pulse, opts) {
         const vr = [V[3 * a] - S.toe.v[0], V[3 * a + 1] - S.toe.v[1], 0], vn = dot(vr, tn), vt = dot(vr, tt);
         const F = Math.max(0, 1.5e5 * penT - (vn < 0 ? 1500 * vn : 0));
         add(a, tn, F); add(a, tt, -0.6 * F * Math.tanh(vt / 0.05)); intF += F;
+        // the sole lies flat on the pan, so the shin's angle to it bends the ankle, up to its stop; the
+        // pan can turn the foot with no more than its force at the ball of the foot. This bends the lower tibia
+        const bend = Math.asin(Math.max(-1, Math.min(1, dot(unit(sub(k, a)), tt))));   // 0 = shin square to the foot, + = toes up
+        ankleM[s] = Math.min(F * FOOT_L, Math.abs(joint(bend, 0, ANKLE.k, 0, 0, -ANKLE.stop, ANKLE.stop, ANKLE.kStop)));
       }
-    }
+    });
     // door and B-pillar beside the pelvis, chest and shoulder; the centre console on the other side
-    const doorAt = (y) => S.door.p[2] + (S.doorHead.p[2] - S.door.p[2]) * Math.max(0, Math.min(1, (y - 0.30) / 0.32));
     for (const [i, half] of [[HL, 0.10], [SHL, 0.08], [THX, 0.17]]) {
       const pen = doorAt(P[3 * i + 1]) - (P[3 * i + 2] - half);
       if (pen > 0) { const F = Math.max(0, 1.5e5 * pen - (V[3 * i + 2] < S.door.v[2] ? 800 * (V[3 * i + 2] - S.door.v[2]) : 0)); Fo[3 * i + 2] += F; intF += F; }
@@ -477,7 +581,7 @@ function simulate(pulse, opts) {
       const pen = P[3 * i + 2] + half - I.consoleZ;
       if (pen > 0) Fo[3 * i + 2] -= Math.max(0, 5e4 * pen + (V[3 * i + 2] > 0 ? 500 * V[3 * i + 2] : 0));
     }
-    if (settling) return;
+    if (settling) { armForces(t, ac, gv, null, null); return; }
 
     // belts
     sbT = 0; lapT = 0;
@@ -527,14 +631,19 @@ function simulate(pulse, opts) {
     const hb = bag(hc, hv, HEAD_R, 1); for (let c = 0; c < 3; c++) headExt[c] += hb[c];
     for (const [i, r] of [[STN, CHEST_R], [THX, 0.12], [SHL, 0.08], [SHR, 0.08]]) add(i, bag(pt(i), vel(i), r, BAG_TORSO));   // the bag also takes the chest and shoulders
     // steering wheel: a disc across the rim (normal toward the driver) and the rim tube round it;
-    // one-sided, so a body pressed hard into it is pushed back, never through
+    // one-sided, so a body pressed hard into it is pushed back, never through. The exception is a part
+    // (the head, or the base of the neck) that went over the rim and drops in behind it: its centre passes
+    // the rim beyond the disc's plane. The disc would throw it back out through the front (17 kN on the head,
+    // 75 kN on the neck's base, from one step to the next); it only touches the rim tube until it is back
+    // outside the rim on the driver's side.
     const RIM_T = 0.02;
     function wheel(st, c, v, r, k, damp, cap, stroke) {
       const rel = [c[0] - S.hub.p[0], c[1] - S.hub.p[1], c[2] - S.hub.p[2]], sd = dot(rel, S.col);
-      if (sd < -(r + 0.15)) return [0, 0, 0];   // already beyond the wheel (went over the top)
+      if (sd < -(r + 0.15)) { st.behind = true; return [0, 0, 0]; }   // already beyond the wheel (went over the top)
       const inPlane = [rel[0] - sd * S.col[0], rel[1] - sd * S.col[1], rel[2] - sd * S.col[2]], rho = Math.hypot(inPlane[0], inPlane[1], inPlane[2]);
+      if (rho > I.rimR) st.behind = sd < 0; else if (sd > r + RIM_T) st.behind = false;
       let n, pen;
-      if (rho <= I.rimR) { n = S.col; pen = r + RIM_T - sd; }
+      if (rho <= I.rimR && !st.behind) { n = S.col; pen = r + RIM_T - sd; }
       else {
         const e = [S.hub.p[0] + inPlane[0] / rho * I.rimR, S.hub.p[1] + inPlane[1] / rho * I.rimR, S.hub.p[2] + inPlane[2] / rho * I.rimR];
         const d = [c[0] - e[0], c[1] - e[1], c[2] - e[2]], dl = Math.hypot(d[0], d[1], d[2]);
@@ -600,8 +709,20 @@ function simulate(pulse, opts) {
       const ph = hrD0 - dot(pt(HB), sb);
       if (ph > 0) { const F = Math.max(0, 5e4 * ph - 300 * dot(vel(HB), sb)); for (let c = 0; c < 3; c++) headExt[c] += F * sb[c]; }
     }
+    // the upper torso on the windshield and the roof. With the head alone stopping there, the neck had to
+    // hold back the rest of the body
+    {
+      const a = S.wsLow.p, b = S.wsHigh.p, w = unit([b[1] - a[1], a[0] - b[0], 0]), n = w[0] > 0 ? [-w[0], -w[1], 0] : w;
+      const vs = lerp3(S.wsLow.v, S.wsHigh.v, 0.5);
+      UPPER.forEach(([i, r], j) => {
+        const p = pt(i), v = vel(i), pw = r - dot([p[0] - a[0], p[1] - a[1], 0], n), pr = p[1] + r - S.roof.p[1];
+        if (pw > 0) { const F = Math.max(0, plasticContact(PC.upperWs[j], pw, 1.2e5, 9000, 0.08) - 1000 * Math.min(0, dot([v[0] - vs[0], v[1] - vs[1], 0], n))); add(i, n, F); intF += F; }
+        if (pr > 0) { const F = Math.max(0, plasticContact(PC.upperRoof[j], pr, 2e5, 12000, 0.05) + 1000 * Math.max(0, v[1] - S.roof.v[1])); Fo[3 * i + 1] -= F; intF += F; }
+      });
+    }
     // the head's external load, shared by its particles in proportion to mass
     for (const i of HEAD) add(i, headExt, MASS[i] / HEAD_MASS);
+    armForces(t, ac, gv, bag, wheel);
   }
 
   function integrate(t, ac, gv, settling, damp) {
@@ -625,12 +746,13 @@ function simulate(pulse, opts) {
       }
     }
     for (let i = 0; i < 3 * NP; i++) V[i] = (P[i] - Pp[i]) / dt;
+    moveArms(damp);
   }
 
   // Settle into the seat under gravity before the run.
   const g0 = [pulse.gx[0], pulse.gy[0], pulse.gz[0]];
   for (let k = 0; k < Math.round(0.4 / dt); k++) integrate(0, [0, 0, 0], g0, true, 30);
-  V.fill(0);
+  V.fill(0); AV.fill(0);
   for (const key in prev) delete prev[key];
   sbL0 = pathLen(shoulderPath()) + 0.02;
   lapL0 = pathLen(lapPath()) + 0.01;
@@ -643,12 +765,12 @@ function simulate(pulse, opts) {
     chestAx: new Float64Array(N), chestAy: new Float64Array(N), chestAz: new Float64Array(N),
     pelvisAx: new Float64Array(N), pelvisAy: new Float64Array(N), pelvisAz: new Float64Array(N),
     chestDefl: new Float64Array(N), neckFz: new Float64Array(N), neckFx: new Float64Array(N), neckMy: new Float64Array(N),
-    femurL: new Float64Array(N), femurR: new Float64Array(N), kneeL: new Float64Array(N), kneeR: new Float64Array(N),
+    femurL: new Float64Array(N), femurR: new Float64Array(N), tibia: [0, 1].map(() => ({ F: new Float64Array(N), top: new Float64Array(N), bottom: new Float64Array(N) })), kneeL: new Float64Array(N), kneeR: new Float64Array(N),
     beltT: new Float64Array(N), lapT: new Float64Array(N), bagR: new Float64Array(N), interiorF: new Float64Array(N),
     poseEvery: 5, pose: null, events: [],
   };
-  // pose: the particles, the airbag radius, the steering wheel hub's move and the column direction
-  const PSTRIDE = 3 * NP + 7;
+  // pose: the particles, the airbag radius, the steering wheel hub's move, the column direction and the arms
+  const PSTRIDE = 3 * NP + 19;
   out.pose = new Float32Array(Math.ceil(N / out.poseEvery) * PSTRIDE);
   out.poseStride = PSTRIDE;
   const acc = (i, ac) => [(V[3 * i] - OV[3 * i]) / dt + ac[0], (V[3 * i + 1] - OV[3 * i + 1]) / dt + ac[1], (V[3 * i + 2] - OV[3 * i + 2]) / dt + ac[2]];
@@ -671,6 +793,7 @@ function simulate(pulse, opts) {
     out.neckFx[k] = dot(Fn, Hd.f);
     out.neckMy[k] = myUpper;
     out.femurL[k] = linkF[FEMUR[0]]; out.femurR[k] = linkF[FEMUR[1]];
+    for (const s of [0, 1]) { const T = out.tibia[s]; T.F[k] = linkF[TIBIA[s]]; T.top[k] = kneeM[s]; T.bottom[k] = ankleM[s]; }
     out.kneeL[k] = kneeF[0]; out.kneeR[k] = kneeF[1];
     out.beltT[k] = sbT; out.lapT[k] = lapT; out.bagR[k] = bagRadius(t); out.interiorF[k] = intF;
     if (headHit > 0 && (lastHit < 0 || t - lastHit > 0.03)) { out.events.push({ t, type: 'headStrike', mag: headHit, surface: hitSurf, hx: hitP[0], hy: hitP[1], hz: hitP[2] }); lastHit = t; }
@@ -679,6 +802,7 @@ function simulate(pulse, opts) {
       for (let i = 0; i < 3 * NP; i++) out.pose[o + i] = P[i];
       out.pose[o + 3 * NP] = out.bagR[k];
       for (let c = 0; c < 3; c++) { out.pose[o + 3 * NP + 1 + c] = S.hub.p[c] - REST.hub[c]; out.pose[o + 3 * NP + 4 + c] = S.col[c]; }
+      for (let i = 0; i < 12; i++) out.pose[o + 3 * NP + 7 + i] = A[i];
     }
   }
   if (airbag && tFire >= 0) out.events.push({ t: tFire + bagDelay, type: 'airbag', mag: 1 });
@@ -688,11 +812,11 @@ function simulate(pulse, opts) {
   return out;
 }
 
-// the dummy's pose at time t of a run: particles, airbag radius, the steering wheel hub's move and
-// the column's direction (for the renderer: scene.js setDummy)
+// the dummy's pose at time t of a run: particles, airbag radius, the steering wheel hub's move,
+// the column's direction and the arms (for the renderer: scene.js setDummy)
 function poseAt(o, t) {
   const pi = Math.max(0, Math.min(Math.ceil(o.n / o.poseEvery) - 1, Math.round(t / (o.dt * o.poseEvery)))), b = pi * o.poseStride;
-  return { p3: o.pose.subarray(b, b + 3 * NP), bagR: o.pose[b + 3 * NP], hub: o.pose.subarray(b + 3 * NP + 1, b + 3 * NP + 4), col: o.pose.subarray(b + 3 * NP + 4, b + 3 * NP + 7), belt: o.belt };
+  return { p3: o.pose.subarray(b, b + 3 * NP), bagR: o.pose[b + 3 * NP], hub: o.pose.subarray(b + 3 * NP + 1, b + 3 * NP + 4), col: o.pose.subarray(b + 3 * NP + 4, b + 3 * NP + 7), arms: o.pose.subarray(b + 3 * NP + 7, b + 3 * NP + 19), belt: o.belt };
 }
 
 function score(o) {
@@ -726,6 +850,17 @@ function score(o) {
     if (femL[i] > femMax) { femMax = femL[i]; femSide = 'left'; }
     if (femR[i] > femMax) { femMax = femR[i]; femSide = 'right'; }
   }
+  // Tibia index (Mertz 1993), as UN R94 scores it: bending and compression, each as a share of its
+  // critical value, at the top and the bottom of each shin
+  const tib = [0, 1].map(s => { const T = o.tibia[s]; return { F: cfc(T.F, dt, 600), top: cfc(T.top, dt, 600), bottom: cfc(T.bottom, dt, 600), index: new Float64Array(N) }; });
+  let tiMax = 0, tiSide = '', tiEnd = '', tibMax = 0;
+  tib.forEach((T, s) => {
+    for (let i = i0; i <= i1; i++) {
+      const F = Math.max(0, T.F[i]), a = Math.abs(T.top[i]), b = Math.abs(T.bottom[i]), v = T.index[i] = Math.max(a, b) / TIBIA_M + F / TIBIA_F;
+      if (v > tiMax) { tiMax = v; tiSide = s ? 'right' : 'left'; tiEnd = a > b ? 'top' : 'bottom'; }
+      if (F > tibMax) tibMax = F;
+    }
+  });
   // Viscous criterion (Lau & Viano 1986), as UN R94 computes it for a Hybrid III:
   // VC = 1.3 (D / 0.229 m) dD/dt, with dD/dt from the 4th-order central difference of SAE J211
   const vc = new Float64Array(N);
@@ -745,7 +880,8 @@ function score(o) {
     nij: nijMax, nijMode,
     neckTension: tens, neckCompression: compr,
     femur: femMax, femurSide: femSide,
-    series: { head, chest, pelvis, defl, vc, fz, my, nij, femL, femR },
+    tibiaIndex: tiMax, tibiaSide: tiSide, tibiaEnd: tiEnd, tibia: tibMax,
+    series: { head, chest, pelvis, defl, vc, fz, my, nij, femL, femR, tiL: tib[0].index, tiR: tib[1].index },
   };
 }
 
@@ -989,7 +1125,7 @@ function simulateSide(input, opts) {
   return out;
 }
 
-const api = { G, LIMITS, SIDE_LIMITS, INTERIOR, interiorFor, MASS, PARTICLES: { HL, HR, SAC, THX, T1, SHL, SHR, STN, OC, HF, HB, KL, KR, AL, AR, NP }, SIDE_PARTICLES, cfc, hic, clip3ms, restPose, beltPaths, poseAt, simulate, organs, simulateSide };
+const api = { G, LIMITS, SIDE_LIMITS, INTERIOR, interiorFor, MASS, PARTICLES: { HL, HR, SAC, THX, T1, SHL, SHR, STN, OC, HF, HB, KL, KR, AL, AR, NP }, SIDE_PARTICLES, cfc, hic, clip3ms, restPose, armsRest, beltPaths, poseAt, simulate, organs, simulateSide };
 root.CrashOccupant = api;
 if (typeof module === 'object' && module.exports) module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);

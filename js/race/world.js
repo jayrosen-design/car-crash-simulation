@@ -268,6 +268,33 @@ const RaceWorld = (() => {
       const k = 1 - Math.exp(-dt * (c.air ? 3 : 14));
       c.gPitch += (tp - c.gPitch) * k; c.gRoll += (tr - c.gRoll) * k;
     }
+    // The kerbs (level.kerbDist): each wheel rides up over the raised strip, and the body follows on
+    // its springs and tilts toward the wheels still down. It is a jolt to see, hear and feel: the
+    // car's path over the ground isn't changed.
+    const KERB_R = 0.33, KERB_K = 20 ** 2, KERB_C = 2 * 0.35 * 20;   // the wheel's radius; the body on its springs: 3.2 Hz, 0.35 of critical damping
+    function kerbLift(d) {   // how far a wheel is raised at distance d from the strip (it meets the edge ahead of its hub)
+      const q = KERB_R * KERB_R - d * d;
+      return q > 0 ? Math.max(0, level.kerbH - KERB_R + Math.sqrt(q)) : 0;
+    }
+    function kerbs(b, dt) {
+      const c = b.car, up = b.kerb || (b.kerb = { at: { i: -1 }, w: [0, 0, 0, 0] });
+      let mean = 0, tp = 0, tr = 0;
+      if (!c.air) {
+        const ch = Math.cos(c.h), sh = Math.sin(c.h);
+        for (let k = 0; k < 4; k++) {
+          const w = c.wheels[k], x = c.x + ch * w.x - sh * w.z, z = c.z + sh * w.x + ch * w.z, d = level.kerbDist(x, z, up.at);
+          const lift = kerbLift(d);
+          if (lift > 0 && up.w[k] === 0) {   // it has just met the kerb: how fast it went into it
+            c.kerbHit = Math.max(c.kerbHit, 0.05, Math.min(12, (level.kerbDist(x - c.vx * dt, z - c.vz * dt, up.at) - d) / dt));
+          }
+          up.w[k] = lift; mean += lift / 4;
+          tp += Math.sign(w.x) * lift / (2 * c.L); if (c.track) tr -= Math.sign(w.z) * lift / (2 * c.track);   // (a motorcycle's wheels are in line)
+        }
+      } else up.w.fill(0);
+      c.kerbV += (KERB_K * (mean - c.kerbY) - KERB_C * c.kerbV) * dt; c.kerbY += c.kerbV * dt;
+      const k = 1 - Math.exp(-dt * 14);
+      c.gPitch += tp * k; c.gRoll += tr * k;   // (vertical() brings them back to the ground's)
+    }
     // how high a car is above the ground it would hit a collider on (terrain only: no ramps there)
     const above = (c) => c.y - (level.terrain ? level.terrain(c.x, c.z) : 0);
 
@@ -280,6 +307,7 @@ const RaceWorld = (() => {
         if (b.frozen) continue;
         if (!b.kinematic) b.car.step(dt, inputs(b) || {});
         vertical(b, dt);
+        if (level.kerbDist && !b.kinematic && !b.car.hover) kerbs(b, dt);
         if (b.ghost > (b.ghostWas || 0)) b.solid = false;   // put back again: through what it's on top of, again
         if (b.ghost > 0) b.ghost = Math.max(0, b.ghost - dt);
         b.ghostWas = b.ghost;
@@ -327,7 +355,7 @@ const RaceWorld = (() => {
     }
 
     // ---------------------------------------------------------------- history for the hand-over
-    const FIELDS = ['x', 'z', 'h', 'vx', 'vz', 'yaw', 'steer', 'ax', 'ay', 'pitch', 'roll', 'y', 'vy', 'air', 'gPitch', 'gRoll'];   // (height and flight too: a crash in the air)
+    const FIELDS = ['x', 'z', 'h', 'vx', 'vz', 'yaw', 'steer', 'ax', 'ay', 'pitch', 'roll', 'y', 'vy', 'air', 'gPitch', 'gRoll', 'kerbY', 'kerbV'];   // (height and flight too: a crash in the air)
     function snapshot() {
       const snap = { tick, cars: bodies.map(b => { const o = { kinematic: b.kinematic }; for (const f of FIELDS) o[f] = b.car[f]; return o; }) };
       hist.push(snap);
@@ -345,7 +373,16 @@ const RaceWorld = (() => {
       return true;
     }
 
-    return { bodies, add, respec, step, events, box: (b) => box(b, {}), history, restore, CRASH, get tick() { return tick; } };
+    // what f() gives with the bodies bs put back `back` steps; then they are as they were
+    function rewound(bs, back, f) {
+      const now = bs.map(b => FIELDS.map(k => b.car[k]));
+      for (const b of bs) restore(b, back);
+      const out = f();
+      bs.forEach((b, i) => FIELDS.forEach((k, j) => { b.car[k] = now[i][j]; }));
+      return out;
+    }
+
+    return { bodies, add, respec, step, events, box: (b) => box(b, {}), history, restore, rewound, CRASH, get tick() { return tick; } };
   }
 
   // the box of a car spec at a pose (for spawning clear of other cars)

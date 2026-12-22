@@ -28,6 +28,8 @@
   function segField(key, label, options, hint, extra) {
     return `<div class="field"><span class="field-head"><span>${label}</span><span class="muted">${extra || ''}</span></span><div class="seg" data-seg="${key}">${options.map(([v, l, s]) => `<button data-v="${v}">${l}${s ? `<small>${s}</small>` : ''}</button>`).join('')}</div>${hint ? `<span class="hint" data-hint="${key}">${hint}</span>` : ''}</div>`;
   }
+  // a select under a segField, for more choices of the same setting
+  function moreField(key, label, options) { return `<select class="more" data-more="${key}" aria-label="${label}"><option value="">${label}…</option>${options.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select>`; }
   function switchField(key, label) { return `<label class="switch"><input type="checkbox" data-check="${key}"><span>${label}</span></label>`; }
 
   // ---------------------------------------------------------------- results helpers
@@ -73,6 +75,7 @@
   const gpuFor = () => solver === 'gpu' && !lab.noStructure ? gpuDevice : null;
 
   Scene3D.init($('#view'));
+  const quality = Quality.create({ apply: Scene3D.setQuality });   // the picture gets simpler if the frame rate drops
   $('#loading').remove();
   Scene3D.setBarrier('none');
   Scene3D.setPath(0, 30, false);
@@ -121,15 +124,15 @@
     cfg = Object.assign({}, lab.defaults);
     for (const k in cfg) {
       const q = params.get(k);
-      if (q === null) continue;
-      if (typeof cfg[k] === 'number' && Number.isFinite(+q)) cfg[k] = +q;
+      if (q === null || q === '') continue;
+      if (typeof cfg[k] === 'number') { if (Number.isFinite(+q)) cfg[k] = +q; }
       else if (typeof cfg[k] === 'boolean') cfg[k] = q === '1' || q === 'true' || q === 'on';
       else cfg[k] = q;
     }
     if (lab.fromUrl) lab.fromUrl(params);
     $('#setup').innerHTML = `<h2>${lab.title}</h2><p class="lab-intro">${lab.intro}</p>${lab.form()}
       <section><div class="field"><span class="field-head"><span>Physics solver</span><span class="muted">GPU: experimental</span></span>
-        <div class="seg" id="lab-solver"><button data-v="cpu" title="The JavaScript solver: everything, including parts coming off">CPU</button><button data-v="gpu" title="Experimental: the car's lattice solved on the graphics card (WebGPU). Parts don't come off, and tyres don't burst.">GPU<small>WebGPU</small></button></div>
+        <div class="seg" id="lab-solver"><button data-v="cpu" title="The JavaScript solver">CPU</button><button data-v="gpu" title="Experimental: the car's lattice solved on the graphics card (WebGPU)">GPU<small>WebGPU</small></button></div>
         <span class="hint" id="lab-solver-hint" hidden></span></div></section>
       <section class="readouts" id="lab-readouts"></section>
       <p id="setup-note" class="note" hidden></p>
@@ -146,54 +149,65 @@
 
   // The solver choice. The GPU device is asked for when the GPU is chosen; without one, back to the
   // CPU. Labs without a structure solve (whiplash, pedestrian) say so and keep the CPU.
+  let startGPU = () => {};
   function bindSolver() {
     const seg = $('#lab-solver');
     if (lab.noStructure) { solver = 'cpu'; seg.querySelector('[data-v=gpu]').disabled = true; }
     const show = () => {
       seg.querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.v === solver));
-      const hint = lab.noStructure ? lab.noStructure : solver === 'gpu' ? (gpuDevice ? `On ${gpuDevice.name}. Parts stay on and tyres don't burst. At this lattice size the GPU is slower than the CPU; it pays off on finer lattices.` : 'Asking the browser for the GPU…') : '';
+      const hint = lab.noStructure ? lab.noStructure : solver === 'gpu' ? (gpuDevice ? `On ${gpuDevice.name}. At this lattice size the GPU is slower than the CPU; it pays off on finer lattices.` : 'Waiting for the GPU…') : '';
       $('#lab-solver-hint').hidden = !hint; $('#lab-solver-hint').textContent = hint;
     };
-    const start = () => {
+    startGPU = () => {
       if (gpuDevice || solver !== 'gpu') return;
-      CrashGPU.init().then((g) => { gpuDevice = g; show(); }, (err) => {
+      CrashGPU.init().then((g) => {
+        gpuDevice = g; show();
+        g.device.lost.then(() => { gpuDevice = null; show(); });   // asked for again on the next run
+      }, (err) => {
         solver = 'cpu'; seg.querySelector('[data-v=gpu]').disabled = true; show();
         toast(`The GPU solver isn't available here: ${err.message}.`);
       });
     };
     seg.addEventListener('click', (e) => {
       const b = e.target.closest('button'); if (!b || b.disabled || state !== 'setup') return;
-      solver = b.dataset.v; show(); start();
+      solver = b.dataset.v; show(); startGPU();
     });
-    show(); start();
+    show(); startGPU();
   }
 
   function bindForm() {
     const root = $('#setup');
     for (const r of root.querySelectorAll('[data-range]')) {
       const key = r.dataset.range, num = root.querySelector(`[data-num="${key}"]`);
+      cfg[key] = clamp(cfg[key], +r.min, +r.max);   // it may come from the URL
       const set = (v) => { v = clamp(Math.round(+v / +r.step) * +r.step, +r.min, +r.max); cfg[key] = +v.toFixed(3); r.value = cfg[key]; num.value = cfg[key]; changed(key); };
       r.value = cfg[key]; num.value = cfg[key];
       r.addEventListener('input', () => set(r.value));
       num.addEventListener('change', () => set(num.value));
     }
     for (const s of root.querySelectorAll('[data-seg]')) {
-      const key = s.dataset.seg;
+      const key = s.dataset.seg, more = root.querySelector(`[data-more="${key}"]`);
+      const choices = [...s.querySelectorAll('button')].map(b => b.dataset.v).concat(more ? [...more.options].map(o => o.value).slice(1) : []);
+      if (!choices.includes(String(cfg[key]))) cfg[key] = lab.defaults[key];
       s.querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.v === String(cfg[key])));
       s.addEventListener('click', (e) => {
         const b = e.target.closest('button'); if (!b || b.disabled) return;
         s.querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b));
-        cfg[key] = b.dataset.v; changed(key);
+        cfg[key] = b.dataset.v; syncMore(); changed(key);
       });
     }
+    for (const m of root.querySelectorAll('[data-more]')) m.addEventListener('change', () => { if (m.value) { cfg[m.dataset.more] = m.value; syncForm(); changed(m.dataset.more); } else syncMore(); });
+    syncMore();
     for (const c of root.querySelectorAll('[data-check]')) {
       const key = c.dataset.check;
       c.checked = !!cfg[key];
       c.addEventListener('change', () => { cfg[key] = c.checked; changed(key); });
     }
   }
+  function syncMore() { for (const m of $$('#setup [data-more]')) { m.value = cfg[m.dataset.more]; if (m.selectedIndex < 0) m.value = ''; m.classList.toggle('on', !!m.value); } }
   function syncForm() {
     const root = $('#setup');
+    syncMore();
     for (const r of root.querySelectorAll('[data-range]')) { r.value = cfg[r.dataset.range]; root.querySelector(`[data-num="${r.dataset.range}"]`).value = cfg[r.dataset.range]; }
     for (const s of root.querySelectorAll('[data-seg]')) s.querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.v === String(cfg[s.dataset.seg])));
     for (const c of root.querySelectorAll('[data-check]')) c.checked = !!cfg[c.dataset.check];
@@ -214,7 +228,12 @@
 
   // ---------------------------------------------------------------- run
   function run() {
-    if (lab.ready && !lab.ready()) return;
+    if (lab.ready && !lab.ready()) {
+      const why = lab === LABS.multi && lab.notes()[0];
+      if (why) toast(why); else { toast('Loading the car model again…'); (lab.load || loadCar)(); }
+      return;
+    }
+    startGPU();
     FX.initAudio();
     Scene3D.particles.clear();
     approach = lab.approach ? lab.approach() : null;
@@ -234,7 +253,9 @@
     else if (state === 'impact') { if (task && task.cancel) task.cancel(); task = null; toast('Computation cancelled.'); toSetup(); }
   });
   $('#btn-reset').addEventListener('click', toSetup);
+  let abortTimer = 0;   // back to the setup, a moment after a test stopped short
   function toSetup() {
+    clearTimeout(abortTimer);
     FX.engineStop();
     approach = null; task = null; play = null;
     charts.forEach(c => c.destroy()); charts = [];
@@ -253,7 +274,7 @@
     if (!r) { if (err) toast('The GPU solver stopped: ' + err.message); toSetup(); return; }
     const pb = lab.results(r);
     const sv = r.solver;
-    if (sv && sv.kind === 'gpu') note($('#res-notes'), `Solved on the GPU (${sv.name}, WebGPU): ${sv.steps.toLocaleString()} steps, the lattice's springs in ${sv.colours} groups solved in parallel, ${(sv.ms / 1000).toFixed(1)} s on the GPU. Parts can't come off in GPU runs, and friction heat is counted with the contact and solver losses.`);
+    if (sv && sv.kind === 'gpu') note($('#res-notes'), `Solved on the GPU (${sv.name}, WebGPU): ${sv.steps.toLocaleString()} steps, the lattice's springs in ${sv.colours} groups solved in parallel, ${(sv.ms / 1000).toFixed(1)} s on the GPU.`);
     else if (sv && sv.fallback) note($('#res-notes'), `The GPU couldn't take this set-up (${sv.fallback}), so the CPU solved it.`);
     // the replay's bullet-time and shake: from the crash result, from the lab, or (no crash pulse)
     // just the kicks of its events
@@ -273,7 +294,7 @@
   // has reached its end.
   function setHazards(r) {
     hazards = r && r.units && r.frames ? r.units.map((U, u) => CrashFire.assess(r, u)).filter(h => h && (h.fire || h.steam)) : [];
-    fireFx.set(hazards, r && r.frames ? r.frames.t.length - 1 : 0);
+    fireFx.set(hazards, hazards.length ? frameIndex(r.frames.t, play.tEnd)[0] : 0);   // where the replay ends
     if (!hazards.length) { fireFx.update(-1); FX.fireUpdate(0, 0); }
     const box = $('#res-hazard');
     if (!box) return;
@@ -328,10 +349,10 @@
     resetEventCursor(); Scene3D.particles.clear();
   }
   window.addEventListener('keydown', (e) => {
-    if (state !== 'playback' || VideoExport.busy || e.target.matches('input[type=number], select')) return;
-    if (e.code === 'Space') { e.preventDefault(); togglePlay(); }
-    if (e.code === 'ArrowRight') scrubTo(play.t + (e.shiftKey ? 0.01 : 0.001));
-    if (e.code === 'ArrowLeft') scrubTo(play.t - (e.shiftKey ? 0.01 : 0.001));
+    if (state !== 'playback' || VideoExport.busy || e.altKey || e.ctrlKey || e.metaKey || e.target.matches('input[type=number], select')) return;
+    if (e.code === 'Space' && !e.target.matches('button, a, summary, input[type=checkbox]')) { e.preventDefault(); togglePlay(); }   // Space presses a focused control
+    if (e.code === 'ArrowRight') { e.preventDefault(); scrubTo(play.t + (e.shiftKey ? 0.01 : 0.001)); }
+    if (e.code === 'ArrowLeft') { e.preventDefault(); scrubTo(play.t - (e.shiftKey ? 0.01 : 0.001)); }
   });
   function setCamera(mode) { if (lab.camera && lab.camera(mode)) return; Scene3D.setCameraMode(mode); }
   const hasPip = () => lab !== LABS.whiplash && lab !== LABS.pedestrian;   // the onboard camera's inset
@@ -502,7 +523,7 @@
         for (let i = 0; i < steps; i++) {
           app.step(0.001); travelled += s.v * 0.001;
           if (app.gap() <= startGap) { onDone(app); return true; }
-          if (braked && s.v <= 0) { toast(`Stopped ${(app.gap() - faceOffset).toFixed(1)} m short of the barrier. Test aborted.`); setTimeout(toSetup, 1200); return 'abort'; }
+          if (braked && s.v <= 0) { toast(`Stopped ${(app.gap() - faceOffset).toFixed(1)} m short of the barrier. Test aborted.`); abortTimer = setTimeout(toSetup, 1200); return 'abort'; }
         }
         Scene3D.setCarRigid(app.pose(), s.delta, travelled / spec.wheelRadius);
         Scene3D.setDummy(seatedDummy());
@@ -520,9 +541,17 @@
     };
     return obj;
   }
-  // a crash computation as a task the page advances a little every frame
-  function simTask(sim, after) {
+  // a crash computation as a task the page advances a little every frame; slots: what shows each of
+  // its units while it is solved (a car, or the side-impact barrier)
+  function simTask(sim, after, slots = [Scene3D.main]) {
     return {
+      live() {
+        slots.forEach((slot, i) => {
+          const U = sim.units[i], { o, f, u } = U.frame, X = sim.X.subarray(3 * U.off, 3 * (U.off + U.n));
+          if (slot.setDeformed) { slot.setDeformed(X, null, 0, [...o, ...f, ...u]); return; }
+          slot.setCabinFrame(o, f, u); slot.setCarDeformed(X, null, 0, null);
+        });
+      },
       advance(ms) { return sim.advance(ms); },
       get done() { return sim.done; },
       progressText() { return `simulated ${(Math.max(0, sim.t - Math.max(0, sim.T0)) * 1000).toFixed(0)} ms after contact`; },
@@ -598,12 +627,12 @@
       approach() { return guidedApproach(spec, cfg.mph * KPH, spec.massKg, faceOffset(), () => beginCompute()); },
       compute() {
         const app = approach.app, s = app.state;
-        const sim = Phys.createImpactSim({ vehicle: spec, massKg: spec.massKg, stiffness: 'standard', damage: 'realistic', barrier: 'offset', offset: def(), measure: true, structure: { footwell: true },
+        const sim = CrashWorker.createImpactSim({ vehicle: spec, massKg: spec.massKg, stiffness: 'standard', damage: 'realistic', barrier: 'offset', offset: def(), measure: true, structure: { footwell: true },
           pose: app.pose(), speed: s.v, yawRate: s.yawRate, gpu: gpuFor() });
         Scene3D.setPath(0, app.distance, false);
         const p = app.pose();
         freeCam({ f0: new THREE.Vector3(Math.cos(p.heading), 0, Math.sin(p.heading)), from: 'front' });
-        return Object.assign(simTask(sim, (r) => r), { live: sim });
+        return simTask(sim, (r) => r);
       },
       results(r) {
         res = r;
@@ -630,6 +659,8 @@
         metricRow(oc, 'Viscous criterion (VC)', qm.vc, ' m/s', L.vc, 2);
         metricRow(oc, 'Neck injury criterion (Nij)', qm.nij, '', L.nij, 2);
         metricRow(oc, `Femur force (${qm.femurSide || 'either'} leg)`, qm.femur / 1000, ' kN', L.femur / 1000, 2);
+        metricRow(oc, `Tibia index (${qm.tibiaSide || 'either'} shin${qm.tibiaEnd ? ', ' + qm.tibiaEnd : ''})`, qm.tibiaIndex, '', L.tibiaIndex, 2, { limitDigits: 1 });
+        metricRow(oc, 'Tibia compression', qm.tibia / 1000, ' kN', L.tibia / 1000, 2);
         const vc = section('Vehicle', 'vehicle');
         metricRow(vc, 'Impact speed', m.impactSpeed / MPH, ' mph', null, 1);
         metricRow(vc, 'Speed change (Δv)', U.metrics.deltaVVector / MPH, ' mph', null, 1);
@@ -656,6 +687,7 @@
         const S = qm.series, tms = msAxis(occ.n, occ.dt, t0);
         lineChart(tab('occupant'), { title: 'Head acceleration, g (CFC 1000)', value: `HIC15 ${fmt(qm.hic15)}`, xRange: xr, shade: [(qm.hicT1 - t0) * 1000, (qm.hicT2 - t0) * 1000], series: [{ x: tms, y: S.head.r, color: COL.orange, label: 'resultant', width: 2 }] });
         lineChart(tab('occupant'), { title: 'Chest deflection, mm', value: `${fmt(qm.chestDeflMm, 1)} mm`, xRange: xr, limits: [{ y: L.chestDefl, label: '63 mm' }], series: [{ x: tms, y: Float64Array.from(S.defl, v => v * 1000), color: COL.blue, label: 'sternum to spine', width: 2 }] });
+        lineChart(tab('occupant'), { title: 'Tibia index', value: fmt(qm.tibiaIndex, 2), xRange: xr, limits: [{ y: L.tibiaIndex, label: String(L.tibiaIndex) }], series: [{ x: tms, y: S.tiL, color: COL.orange, label: 'left shin', width: 2 }, { x: tms, y: S.tiR, color: COL.blue, label: 'right shin' }] });
         energyChart(tab('energy'), res, t0);
         Scene3D.setHeadStrikes(occ.events.filter(e => e.type === 'headStrike' && e.surface === 'windshield').map(e => ({ t: e.t, mag: e.mag, p: [spec.hPoint[0] + e.hx, spec.hPoint[1] + e.hy, spec.hPoint[2] + e.hz] })));
         this.series = series; this.t0 = t0;
@@ -684,7 +716,10 @@
       suv: { label: 'Midsize SUV', note: 'Lexus RX', vehicle: 'lexus', mass: 1950 },
       heavy: { label: 'Heavy SUV', note: 'Lexus RX, loaded', vehicle: 'lexus', mass: 2400 },
     };
-    let slotB = null, arrows = null, res = null, occs = null, poses = null, loaded = { a: '', b: '' };
+    // and the garage's other road cars, whose models load when they are picked
+    const MORE = CrashGarage.LIST.filter(v => v.type === 'car' && v.key !== 'lexus' && v.key !== 'mustang');
+    for (const v of MORE) CLASSES[v.key] = { label: v.lattice.short, note: v.kind.toLowerCase(), vehicle: v.key, mass: v.lattice.massKg };
+    let slotB = null, arrows = null, res = null, occs = null, poses = null, loaded = { a: '', b: '' }, loading = 0;
     const specOf = (c) => Veh.get(Veh.specs[CLASSES[c].vehicle] ? CLASSES[c].vehicle : 'lab');
     function geometry() {
       const A = specOf(cfg.aCls), B = specOf(cfg.bCls), va = cfg.aMph * MPH, vb = cfg.bMph * MPH;
@@ -696,29 +731,36 @@
     const back = (p, v, t) => ({ x: p.x - Math.cos(p.heading) * v * t, z: p.z - Math.sin(p.heading) * v * t, heading: p.heading });
     async function load() {
       const want = { a: CLASSES[cfg.aCls].vehicle, b: CLASSES[cfg.bCls].vehicle };
+      const n = ++loading;   // a newer choice takes over
       if (!slotB) { slotB = Scene3D.createSlot(); }
       $('#btn-run').disabled = true;
       try {
+        await Promise.all([want.a, want.b].filter(k => MORE.some(v => v.key === k)).map(Veh.load));
+        if (n !== loading) return;
         await Scene3D.main.setVehicle(Veh.specs[want.a] ? want.a : 'lab');
+        if (n !== loading) return;
         await slotB.setVehicle(Veh.specs[want.b] ? want.b : 'lab');
+        if (n !== loading) return;
         loaded = want;
-      } catch (e) { console.error(e); toast('Could not load a car model: ' + e.message); }
+      } catch (e) { console.error(e); if (n !== loading) return; toast('Could not load a car model: ' + e.message); }
       $('#btn-run').disabled = false;
-      place(3);
+      place();
     }
-    function place(tBefore) {
+    // the setup view: each moving car 3 m short of the crash, so both are in the picture
+    function place() {
       const G0 = geometry();
-      Scene3D.main.setCarRigid(back(G0.pA, Math.max(G0.va, 4), tBefore), 0, 0); slotB.setCarRigid(back(G0.pB, Math.max(G0.vb, 4) * (G0.vb > 0 ? 1 : 0), tBefore), 0, 0);
+      Scene3D.main.setCarRigid(back(G0.pA, G0.va > 0 ? 3 : 0, 1), 0, 0); slotB.setCarRigid(back(G0.pB, G0.vb > 0 ? 3 : 0, 1), 0, 0);
       Scene3D.main.setDummy(seatedDummy()); slotB.setDummy(seatedDummy());
     }
     return {
-      title: 'Two-vehicle collision lab', runLabel: 'Run the collision',
+      title: 'Two-vehicle collision lab', runLabel: 'Run the collision', load,
       intro: 'Two cars meet head-on or at an angle. Momentum (p = mv) is shared in the crash, so the lighter car changes speed the most, and its driver takes the harder hit.',
       defaults: { aCls: 'coupe', aMass: 1890, aMph: 40, bCls: 'heavy', bMass: 2400, bMph: 40, angle: 0 },
       form() {
-        const cls = Object.entries(CLASSES).map(([k, c]) => [k, c.label.replace(' ', '<br>'), c.note]);
-        return `<section class="car-a"><h3>Car A <span class="swatch a"></span></h3>${segField('aCls', 'Vehicle', cls)}${rangeField('aMass', 'Mass', 800, 3000, 50, 'kg')}${rangeField('aMph', 'Speed', 0, 60, 1, 'mph')}</section>
-          <section class="car-b"><h3>Car B <span class="swatch b"></span></h3>${segField('bCls', 'Vehicle', cls)}${rangeField('bMass', 'Mass', 800, 3000, 50, 'kg')}${rangeField('bMph', 'Speed', 0, 60, 1, 'mph')}</section>
+        const cls = Object.entries(CLASSES).slice(0, 4).map(([k, c]) => [k, c.label.replace(' ', '<br>'), c.note]);
+        const more = (key) => moreField(key, 'More cars from the garage', MORE.map(v => [v.key, `${v.lattice.short} (${v.kind.toLowerCase()})`]));
+        return `<section class="car-a"><h3>Car A <span class="swatch a"></span></h3>${segField('aCls', 'Vehicle', cls)}${more('aCls')}${rangeField('aMass', 'Mass', 800, 3000, 50, 'kg')}${rangeField('aMph', 'Speed', 0, 60, 1, 'mph')}</section>
+          <section class="car-b"><h3>Car B <span class="swatch b"></span></h3>${segField('bCls', 'Vehicle', cls)}${more('bCls')}${rangeField('bMass', 'Mass', 800, 3000, 50, 'kg')}${rangeField('bMph', 'Speed', 0, 60, 1, 'mph')}</section>
           <section>${rangeField('angle', 'Approach angle', 0, 45, 1, '°', '0° is head-on; larger angles make an offset, glancing crash.')}</section>`;
       },
       fromUrl(q) {   // a car class from the URL brings its mass, unless the mass is given too
@@ -741,10 +783,10 @@
       notes() { return cfg.aMph + cfg.bMph < 1 ? ['Give at least one car some speed.'] : []; },
       preview(key) {
         if (!slotB || key === 'aCls' || key === 'bCls' || key === undefined) { if (!slotB) slotB = Scene3D.createSlot(); load(); }
-        else place(3);
+        else place();
         if (!arrows) arrows = LabScene.arrows([0x4f9cf0, 0xe69f00, 0xffffff]);
         arrows.hide();
-        if (key === undefined) Scene3D.setCameraMode('setup', { frame: { pos: new THREE.Vector3(-6, 9, -16), target: new THREE.Vector3(0, 0.5, 0) } });
+        if (key === undefined) Scene3D.setCameraMode('setup', { frame: { pos: new THREE.Vector3(-3.5, 9, -17), target: new THREE.Vector3(2.5, 0.5, 0) } });
       },
       ready() { return cfg.aMph + cfg.bMph >= 1 && loaded.a === CLASSES[cfg.aCls].vehicle && loaded.b === CLASSES[cfg.bCls].vehicle; },
       approach() {
@@ -770,7 +812,7 @@
       },
       compute() {
         const G0 = geometry();
-        const sim = Phys.createImpactSim({ barrier: 'none', measure: true, duration: 1.4, gpu: gpuFor(), vehicles: [
+        const sim = CrashWorker.createImpactSim({ barrier: 'none', measure: true, duration: 1.4, gpu: gpuFor(), vehicles: [
           { vehicle: G0.A, massKg: cfg.aMass, stiffness: 'standard', damage: 'realistic', pose: G0.pA, speed: G0.va },
           { vehicle: G0.B, massKg: cfg.bMass, stiffness: 'standard', damage: 'realistic', pose: G0.pB, speed: G0.vb }] });
         // the camera follows the pair's centre of mass (it moves at a steady speed through the crash)
@@ -778,7 +820,7 @@
         Scene3D.setFollow(() => cm.copy(Scene3D.main.ctx.o).multiplyScalar(mA).addScaledVector(slotB.ctx.o, mB).multiplyScalar(1 / (mA + mB)));
         const c0 = Scene3D.main.ctx.o.clone().multiplyScalar(mA).addScaledVector(slotB.ctx.o, mB).multiplyScalar(1 / (mA + mB));
         freeCam({ f0: new THREE.Vector3(1, 0, 0), frame: { pos: c0.clone().add(new THREE.Vector3(-4.5, 6.5, -10.5)), target: c0.clone().add(new THREE.Vector3(0, 0.4, 0)) } });
-        return simTask(sim, (r) => r);
+        return simTask(sim, (r) => r, [Scene3D.main, slotB]);
       },
       results(r) {
         res = r;
@@ -899,11 +941,12 @@
       readouts() { const v = speedMph() * MPH, m = cfg.impactor === 'pole' ? spec.massKg : Veh.MDB.massKg; return [['Struck car', `${spec.short}, ${fmt(spec.massKg)} kg`], ['Impact speed', mphKmh(speedMph())], ['Kinetic energy', `${fmt(0.5 * m * v * v / 1000)} kJ`]]; },
       preview(key) {
         if (key === undefined || key === 'impactor') props();
-        Scene3D.setCarRigid(carPose(cfg.impactor === 'pole' ? 1.6 : 0), 0, 0);
+        const tPre = 3 / (speedMph() * MPH);   // 3 m short of the crash, so both are in the picture
+        Scene3D.setCarRigid(carPose(cfg.impactor === 'pole' ? tPre : 0), 0, 0);
         Scene3D.setDummy(seatedDummy());
-        if (trolley) trolley.setRigid(mdbPose(1.6));
+        if (trolley) trolley.setRigid(mdbPose(tPre));
         Scene3D.main.setOnboardSide(1);
-        if (key === undefined || key === 'impactor') Scene3D.setCameraMode('setup', { frame: { pos: new THREE.Vector3(7.5, 4.2, -9), target: new THREE.Vector3(-0.5, 0.6, -2) } });
+        if (key === undefined || key === 'impactor') Scene3D.setCameraMode('setup', { frame: { pos: new THREE.Vector3(9.5, 5.2, -11), target: new THREE.Vector3(1, 0.6, -2.2) } });
       },
       ready() { return !!Scene3D.vehicleModel || spec.key === 'lab'; },
       approach() {
@@ -930,7 +973,7 @@
         if (cfg.impactor === 'pole') { units[0].velocity = [0, -speedMph() * MPH]; c.pole = poleDef(); c.sled = true; }
         else { const M = Veh.MDB; units.push({ vehicle: M, massKg: M.massKg, stiffness: 'standard', pose: mdbPose(0), speed: speedMph() * MPH }); }
         freeCam({ frame: { pos: new THREE.Vector3(5.2, 2.6, -5.6), target: new THREE.Vector3(0, 0.8, -0.8) } });
-        return simTask(Phys.createImpactSim(c), (r) => r);
+        return simTask(CrashWorker.createImpactSim(c), (r) => r, units[1] ? [Scene3D.main, trolley] : undefined);
       },
       results(r) {
         res = r; input = Phys.sideInput(res);
@@ -1133,7 +1176,7 @@
       approach() { return guidedApproach(spec, KMH, spec.massKg, 0, () => beginCompute()); },
       compute() {
         const app = approach.app, s = app.state;
-        const sim = Phys.createImpactSim({ vehicle: spec, massKg: spec.massKg, stiffness: 'standard', damage: 'realistic', barrier: 'rigid', pose: app.pose(), speed: s.v, yawRate: s.yawRate, gpu: gpuFor() });
+        const sim = CrashWorker.createImpactSim({ vehicle: spec, massKg: spec.massKg, stiffness: 'standard', damage: 'realistic', barrier: 'rigid', pose: app.pose(), speed: s.v, yawRate: s.yawRate, gpu: gpuFor() });
         Scene3D.setPath(0, app.distance, false);
         const o = Scene3D.cabin.o;
         freeCam({ f0: new THREE.Vector3(1, 0, 0), frame: { pos: o.clone().add(new THREE.Vector3(1.4, 1.1, -3.9)), target: o.clone().add(new THREE.Vector3(0.5, 0.15, 0)) } });
@@ -1347,26 +1390,27 @@
   setState('setup');
   preview();
   // the lab's main car (imported model) loads in the background
-  (async () => {
-    const want = lab === LABS.multi ? null : LEXUS;
-    if (!want || lab === LABS.whiplash) return;
+  async function loadCar() {
+    if (lab === LABS.multi || lab === LABS.whiplash) return;
     $('#btn-run').disabled = true;
-    try { await Scene3D.setVehicle(want); } catch (e) { console.error(e); toast('Could not load the car model: ' + e.message); }
+    try { await Scene3D.setVehicle(LEXUS); } catch (e) { console.error(e); toast('Could not load the car model: ' + e.message); }
     $('#btn-run').disabled = false;
     if (state === 'setup') preview();
-  })();
+  }
+  loadCar();
   let last = performance.now();
   function frame(now) {
-    const dt = Math.min(0.05, (now - last) / 1000); last = now;
+    const real = (now - last) / 1000, dt = Math.min(0.05, real); last = now;
     if (VideoExport.busy) { requestAnimationFrame(frame); return; }   // the exporter steps and draws
+    if (state !== 'impact') quality.frame(Math.min(0.5, real));
     try {
       if (state === 'approach' && approach) { const r = approach.step(dt); if (r === 'abort') approach = null; }
       else if (state === 'impact' && task) {
         const p = task.advance(12);
         $('#comp-bar').style.width = `${(p * 100).toFixed(0)}%`;
         $('#comp-text').textContent = `${(p * 100).toFixed(0)}%  ·  ${task.progressText()}`;
-        if (task.live && lab.liveImpact) lab.liveImpact(task.live);
         if (task.done) finishCompute();
+        else if (task.live) task.live();
       } else if (state === 'playback' && play) updatePlayback(dt);
     } catch (err) { console.error(err); toast('Error: ' + err.message); toSetup(); }
     const bottom = state === 'playback' ? $('#timeline').offsetHeight + 12 : 0;

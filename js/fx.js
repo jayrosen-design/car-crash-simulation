@@ -41,6 +41,13 @@ const FX = (() => {
     for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
     decodeClips();
   }
+  // a hidden tab is silent (nothing moves in it: the pages draw with requestAnimationFrame)
+  let hid = false;
+  if (typeof document !== 'undefined') document.addEventListener('visibilitychange', () => {
+    if (!ctx) return;
+    if (document.hidden) { if (ctx.state === 'running') { hid = true; ctx.suspend(); } }
+    else if (hid) { hid = false; ctx.resume().catch(() => {}); }
+  });
   // a limiter in front of the speakers, so the loudest moments of a crash don't clip
   function limiter(c) {
     const k = c.createDynamicsCompressor();
@@ -284,11 +291,36 @@ const FX = (() => {
     if (bed.quiet > 1) { const b = bed; bed = null; b.src.stop(t); b.rum.stop(t); }
   }
 
+  // Metal dragged along a wall or the road, set every frame (level 0 to 1): a rough grinding hiss with
+  // a wavering ring in it. Quiet for half a second, it stops.
+  let grind = null;
+  function scrape(level, pos) {
+    if (!ctx) return;
+    if (!grind) {
+      if (level < 0.02 || (!enabled && !cap)) return;
+      const src = ctx.createBufferSource(); src.buffer = noiseBuf; src.loop = true;
+      const bp = ctx.createBiquadFilter(), ring = ctx.createBiquadFilter(), g = ctx.createGain(), rg = ctx.createGain(), pn = out(pos);
+      bp.type = 'bandpass'; bp.Q.value = 0.8; ring.type = 'bandpass'; ring.Q.value = 14; g.gain.value = rg.gain.value = 0;
+      src.connect(bp).connect(shaper(3)).connect(g).connect(pn); src.connect(ring).connect(rg).connect(pn);
+      src.start(now());
+      grind = { src, bp, ring, g, rg, pn, quiet: 0, last: now() };
+    }
+    const t = now(), k = Math.min(1, level);
+    if (pos && grind.pn !== master) place(grind.pn, pos);
+    grind.src.playbackRate.setTargetAtTime(rate * (0.8 + 0.3 * k), t, 0.05);
+    grind.bp.frequency.setTargetAtTime((900 + 1500 * k) * rate, t, 0.04);
+    grind.ring.frequency.setTargetAtTime((2100 + 700 * Math.sin(t * 9) + 900 * k) * rate, t, 0.04);
+    grind.g.gain.setTargetAtTime(0.16 * k, t, 0.04); grind.rg.gain.setTargetAtTime(0.5 * k, t, 0.04);
+    grind.quiet = k > 0.02 ? 0 : grind.quiet + (t - grind.last); grind.last = t;
+    if (grind.quiet > 0.5) { grind.src.stop(t); grind = null; }
+  }
+
   // Saving a video: from beginCapture until endCapture the sounds are rendered offline, for a
   // recording `seconds` long, at the times captureClock sets. endCapture returns the AudioBuffer.
   function stopLoops() {
     const t = now();
     if (bed) { bed.src.stop(t); bed.rum.stop(t); bed = null; }
+    if (grind) { grind.src.stop(t); grind = null; }
     if (burn) { burn.roar.src.stop(t); burn.hiss.src.stop(t); burn = null; }
     if (city) { city.src.stop(t); city = null; }
   }
@@ -523,7 +555,7 @@ const FX = (() => {
       if (d > 0.5) discard;
       gl_FragColor = vec4(vColor, vAlpha * smoothstep(0.5, 0.15, d));
     }`;
-  // the glow layer (scene.js blurs it into a bloom): only kinds with a glow, e.g. hot sparks
+  // the glow layer (blurred into a bloom): only kinds with a glow, e.g. hot sparks
   const GLOW_VERT = VERT.replace('attribute float alpha;', 'attribute float alpha; attribute float glow;').replace('vAlpha = alpha;', 'vAlpha = alpha * glow;');
   const GLOW_FRAG = `
     varying vec3 vColor; varying float vAlpha;
@@ -535,21 +567,54 @@ const FX = (() => {
   const KINDS = {
     dust: { color: [0.62, 0.58, 0.52], size: [0.25, 0.7], grow: 0.5, life: [1.2, 2.6], speed: [0.4, 1.8], up: 0.6, gravity: -0.15, drag: 1.6, alpha: 0.45, glow: 0 },
     chip: { color: [0.58, 0.24, 0.16], size: [0.04, 0.07], grow: 0, life: [1.0, 1.8], speed: [1.5, 4.5], up: 1.2, gravity: 1, drag: 0.1, alpha: 1, glow: 0 },
-    spark: { color: [1.0, 0.78, 0.35], size: [0.03, 0.05], grow: 0, life: [0.12, 0.3], speed: [3, 8], up: 0.8, gravity: 1, drag: 0.5, alpha: 1, glow: 1.5 },
+    // (hot: drawn as streaks, see Particles; bounce: how much speed a bounce leaves)
+    spark: { hot: true, size: [0.004, 0.010], life: [0.18, 0.75], speed: [3, 13], up: 0.8, gravity: 1, drag: 0.9, bounce: 0.45 },
     glass: { color: [0.75, 0.88, 0.95], size: [0.02, 0.04], grow: 0, life: [0.6, 1.2], speed: [1, 3], up: 0.5, gravity: 1, drag: 0.2, alpha: 0.9, glow: 0 },
     water: { color: [0.72, 0.84, 0.95], size: [0.06, 0.12], grow: 0.8, life: [0.7, 1.3], speed: [6, 9], up: 1, gravity: 1, drag: 0.35, alpha: 0.6, glow: 0 },   // a burst hydrant (the Race game)
     // an explosion's flying embers and blackened bits (the Destruction mode)
-    ember: { color: [1.0, 0.55, 0.18], size: [0.05, 0.1], grow: 0, life: [0.8, 1.8], speed: [6, 16], up: 1.6, gravity: 0.6, drag: 0.6, alpha: 1, glow: 2.0 },
+    ember: { hot: true, size: [0.025, 0.055], life: [0.8, 2.2], speed: [6, 18], up: 1.6, gravity: 0.6, drag: 0.6, bounce: 0.3 },
     debris: { color: [0.16, 0.15, 0.14], size: [0.08, 0.16], grow: 0, life: [1.4, 2.6], speed: [5, 14], up: 1.8, gravity: 1, drag: 0.15, alpha: 1, glow: 0 },
   };
 
+  // hot sparks: each a thin streak from where it is back to where it was SHUTTER s ago, facing the
+  // camera, at least a pixel and a half wide; white-hot, cooling through yellow and orange to red
+  const SHUTTER = 1 / 45;
+  const HOT_VERT = `
+    attribute vec3 iPos; attribute vec3 iVel; attribute vec2 iHot;   // iHot: width (m), heat
+    uniform float scale; uniform float wide;
+    varying vec2 vQ; varying float vHeat;
+    void main() {
+      vQ = position.xy; vHeat = iHot.y;
+      vec4 a = modelViewMatrix * vec4(iPos, 1.0), b = modelViewMatrix * vec4(iPos - iVel * SHUTTER, 1.0);
+      a.z = min(a.z, -0.12); b.z = min(b.z, -0.12);
+      vec2 d = a.xy / -a.z - b.xy / -b.z;
+      float l = length(d); d = l > 1e-5 ? d / l : vec2(0.0, 1.0);
+      vec4 p = mix(b, a, position.y + 0.5);
+      float w = max(iHot.x * wide, 0.75 * wide * -p.z / scale);
+      p.xy += (vec2(-d.y, d.x) * position.x * 2.0 + d * position.y * 2.0) * w;
+      gl_Position = projectionMatrix * p;
+    }`.replace(/SHUTTER/g, SHUTTER.toFixed(5));
+  const HOT_FRAG = `
+    uniform float gain;
+    varying vec2 vQ; varying float vHeat;
+    void main() {
+      float across = 1.0 - abs(vQ.x) * 2.0, along = vQ.y + 0.5, h = vHeat;
+      vec3 c = clamp(vec3(0.35 + 1.5 * h, 0.05 + 1.15 * h * h + 0.1 * h, 1.05 * h * h * h * h), 0.0, 1.0);
+      gl_FragColor = vec4(c, gain * smoothstep(0.0, 0.6, across) * (0.12 + 0.88 * along * along) * min(1.0, h * 4.0));
+    }`;
+
+  /* spawn(x, y, z, count, kind, dir): count particles of one of the KINDS at a point, leaving in every
+   * direction, more toward dir. jet(x, y, z, count, kind, vx, vy, vz, spread): the same, moving at the
+   * given velocity, each up to `spread` m/s off it (sparks from metal dragged along).
+   * opts.ground(x, z): the ground's height, for them to fall to (taken where they start; default 0).
+   * detail (0 to 1): the share of what's asked for that is made, for slower graphics. */
   class Particles {
-    constructor(scene, max = 3000) {
-      this.max = max; this.n = 0;
+    constructor(scene, max = 3000, opts = {}) {
+      this.max = max; this.n = 0; this.detail = 1; this.ground = opts.ground || null;
       this.pos = new Float32Array(3 * max); this.col = new Float32Array(3 * max);
       this.size = new Float32Array(max); this.alpha = new Float32Array(max); this.glow = new Float32Array(max);
       this.vel = new Float32Array(3 * max); this.life = new Float32Array(max); this.maxLife = new Float32Array(max);
-      this.kind = new Array(max); this.size0 = new Float32Array(max);
+      this.kind = new Array(max); this.size0 = new Float32Array(max); this.floor = new Float32Array(max);
       const g = new T.BufferGeometry();
       g.setAttribute('position', new T.BufferAttribute(this.pos, 3).setUsage(T.DynamicDrawUsage));
       g.setAttribute('pcolor', new T.BufferAttribute(this.col, 3).setUsage(T.DynamicDrawUsage));
@@ -569,58 +634,163 @@ const FX = (() => {
       this.glowPoints.frustumCulled = false;
       this.glowPoints.layers.set(3);
       scene.add(this.glowPoints);
+      // the hot ones: a pool of their own, the streaks and their wider twins on the glow layer
+      const H = this.hot = { n: 0, pos: new Float32Array(3 * max), vel: new Float32Array(3 * max), heat: new Float32Array(2 * max), life: new Float32Array(max), maxLife: new Float32Array(max), floor: new Float32Array(max), kind: new Array(max) };
+      const hg = H.geo = new T.InstancedBufferGeometry(), quad = new T.PlaneGeometry(1, 1);
+      hg.index = quad.index; hg.setAttribute('position', quad.attributes.position);
+      const attr = (name, a, n) => { const A = new T.InstancedBufferAttribute(a, n).setUsage(T.DynamicDrawUsage); hg.setAttribute(name, A); return A; };
+      H.attrs = [attr('iPos', H.pos, 3), attr('iVel', H.vel, 3), attr('iHot', H.heat, 2)];
+      hg.instanceCount = 0;
+      const hot = (wide, gain, layer) => {
+        const m = new T.Mesh(hg, new T.ShaderMaterial({ vertexShader: HOT_VERT, fragmentShader: HOT_FRAG, uniforms: { scale: { value: 600 }, wide: { value: wide }, gain: { value: gain } }, transparent: true, depthWrite: false, side: T.DoubleSide, blending: T.AdditiveBlending }));
+        m.frustumCulled = false; m.layers.set(layer); m.renderOrder = 6;
+        scene.add(m);
+        return m;
+      };
+      H.mesh = hot(1, 1, 2); H.glow = hot(3, 0.3, 3);
     }
-    setScale(px) { this.mat.uniforms.scale.value = px; this.glowMat.uniforms.scale.value = 1.6 * px; }
+    setScale(px) { this.mat.uniforms.scale.value = px; this.glowMat.uniforms.scale.value = 1.6 * px; this.hot.mesh.material.uniforms.scale.value = this.hot.glow.material.uniforms.scale.value = px; }
+    // how many of `count` to make, by detail (a fraction left over is a chance of one more)
+    share(count) { const c = count * this.detail, f = Math.floor(c); return f + (Math.random() < c - f ? 1 : 0); }
     spawn(x, y, z, count, kindName, dir) {
-      const k = KINDS[kindName];
-      for (let c = 0; c < count; c++) {
-        if (this.n >= this.max) return;
-        const i = this.n++, rnd = (a) => a[0] + Math.random() * (a[1] - a[0]);
-        const sp = rnd(k.speed);
+      const k = KINDS[kindName], fl = this.ground ? this.ground(x, z) : 0;
+      for (let c = this.share(count); c > 0; c--) {
+        const sp = k.speed[0] + Math.random() * (k.speed[1] - k.speed[0]);
         let vx = Math.random() * 2 - 1, vy = Math.random() * k.up, vz = Math.random() * 2 - 1;
         if (dir) { vx += dir[0] * 1.2; vy += dir[1] * 1.2; vz += dir[2] * 1.2; }
-        const l = Math.hypot(vx, vy, vz) || 1;
-        this.vel[3 * i] = vx / l * sp; this.vel[3 * i + 1] = vy / l * sp; this.vel[3 * i + 2] = vz / l * sp;
-        this.pos[3 * i] = x + (Math.random() - 0.5) * 0.2; this.pos[3 * i + 1] = y + Math.random() * 0.1; this.pos[3 * i + 2] = z + (Math.random() - 0.5) * 0.2;
-        const shade = 0.85 + Math.random() * 0.3;
-        this.col[3 * i] = k.color[0] * shade; this.col[3 * i + 1] = k.color[1] * shade; this.col[3 * i + 2] = k.color[2] * shade;
-        this.size0[i] = this.size[i] = rnd(k.size);
-        this.life[i] = this.maxLife[i] = rnd(k.life);
-        this.alpha[i] = k.alpha; this.glow[i] = k.glow; this.kind[i] = k;
+        const l = (Math.hypot(vx, vy, vz) || 1) / sp;
+        if (!this.make(k, x + (Math.random() - 0.5) * 0.2, y + Math.random() * 0.1, z + (Math.random() - 0.5) * 0.2, vx / l, vy / l, vz / l, fl)) return;
       }
     }
+    jet(x, y, z, count, kindName, vx, vy, vz, spread) {
+      const k = KINDS[kindName], fl = this.ground ? this.ground(x, z) : 0;
+      for (let c = this.share(count); c > 0; c--) {
+        const s = 0.55 + 0.6 * Math.random();
+        if (!this.make(k, x + (Math.random() - 0.5) * 0.12, y + Math.random() * 0.05, z + (Math.random() - 0.5) * 0.12,
+          vx * s + (Math.random() * 2 - 1) * spread, vy * s + Math.random() * spread * 0.7, vz * s + (Math.random() * 2 - 1) * spread, fl)) return;
+      }
+    }
+    make(k, x, y, z, vx, vy, vz, fl) {
+      const life = k.life[0] + Math.random() * (k.life[1] - k.life[0]), size = k.size[0] + Math.random() * (k.size[1] - k.size[0]);
+      const S = k.hot ? this.hot : this;
+      if (S.n >= this.max) return false;
+      const i = S.n++, i3 = 3 * i;
+      S.pos[i3] = x; S.pos[i3 + 1] = y; S.pos[i3 + 2] = z; S.vel[i3] = vx; S.vel[i3 + 1] = vy; S.vel[i3 + 2] = vz;
+      S.life[i] = S.maxLife[i] = life; S.floor[i] = fl; S.kind[i] = k;
+      if (k.hot) { S.heat[2 * i] = size; S.heat[2 * i + 1] = 1; return true; }
+      const shade = 0.85 + Math.random() * 0.3;
+      this.col[i3] = k.color[0] * shade; this.col[i3 + 1] = k.color[1] * shade; this.col[i3 + 2] = k.color[2] * shade;
+      this.size0[i] = this.size[i] = size; this.alpha[i] = k.alpha; this.glow[i] = k.glow;
+      return true;
+    }
     update(dt) {
+      if (dt > 0) this.updateHot(dt);
       if (dt <= 0 || !this.n) { this.geo.setDrawRange(0, this.n); return; }
       let i = 0;
       while (i < this.n) {
         this.life[i] -= dt;
         if (this.life[i] <= 0) { this.kill(i); continue; }
-        const k = this.kind[i], i3 = 3 * i, drag = Math.exp(-k.drag * dt);
+        const k = this.kind[i], i3 = 3 * i, drag = Math.exp(-k.drag * dt), fl = this.floor[i] + 0.01;
         this.vel[i3] *= drag; this.vel[i3 + 2] *= drag;
         this.vel[i3 + 1] = this.vel[i3 + 1] * drag - 9.81 * k.gravity * dt;
         this.pos[i3] += this.vel[i3] * dt; this.pos[i3 + 1] += this.vel[i3 + 1] * dt; this.pos[i3 + 2] += this.vel[i3 + 2] * dt;
-        if (this.pos[i3 + 1] < 0.01) { this.pos[i3 + 1] = 0.01; this.vel[i3 + 1] *= -0.3; this.vel[i3] *= 0.6; this.vel[i3 + 2] *= 0.6; }
+        if (this.pos[i3 + 1] < fl) { this.pos[i3 + 1] = fl; this.vel[i3 + 1] *= -0.3; this.vel[i3] *= 0.6; this.vel[i3 + 2] *= 0.6; }
         const f = this.life[i] / this.maxLife[i];
         this.alpha[i] = k.alpha * Math.min(1, f * 2.5);
-        this.glow[i] = k.glow * f * f;   // a spark cools as it flies
+        this.glow[i] = k.glow * f * f;
         this.size[i] = this.size0[i] * (1 + k.grow * (1 - f) * 3);
         i++;
       }
       for (const name of ['position', 'pcolor', 'size', 'alpha', 'glow']) this.geo.attributes[name].needsUpdate = true;
       this.geo.setDrawRange(0, this.n);
     }
+    // the hot ones: thin and fast, they lose speed to the air, skip off the ground and go dark
+    updateHot(dt) {
+      const H = this.hot, was = H.geo.instanceCount;
+      for (let i = H.n - 1; i >= 0; i--) {
+        H.life[i] -= dt;
+        const i3 = 3 * i;
+        if (H.life[i] <= 0) {
+          const j = --H.n, j3 = 3 * j;
+          if (i !== j) {
+            for (let d = 0; d < 3; d++) { H.pos[i3 + d] = H.pos[j3 + d]; H.vel[i3 + d] = H.vel[j3 + d]; }
+            H.heat[2 * i] = H.heat[2 * j]; H.heat[2 * i + 1] = H.heat[2 * j + 1]; H.life[i] = H.life[j]; H.maxLife[i] = H.maxLife[j]; H.floor[i] = H.floor[j]; H.kind[i] = H.kind[j];
+          }
+          continue;
+        }
+        const k = H.kind[i], drag = Math.exp(-k.drag * dt), fl = H.floor[i] + 0.012;
+        H.vel[i3] *= drag; H.vel[i3 + 2] *= drag; H.vel[i3 + 1] = H.vel[i3 + 1] * drag - 9.81 * k.gravity * dt;
+        H.pos[i3] += H.vel[i3] * dt; H.pos[i3 + 1] += H.vel[i3 + 1] * dt; H.pos[i3 + 2] += H.vel[i3 + 2] * dt;
+        if (H.pos[i3 + 1] < fl && H.vel[i3 + 1] < 0) {   // a skip, a little off its line
+          H.pos[i3 + 1] = fl; H.vel[i3 + 1] *= -k.bounce;
+          const v = (Math.abs(H.vel[i3]) + Math.abs(H.vel[i3 + 2])) * 0.18;
+          H.vel[i3] = H.vel[i3] * 0.75 + (Math.random() - 0.5) * v; H.vel[i3 + 2] = H.vel[i3 + 2] * 0.75 + (Math.random() - 0.5) * v;
+        }
+        const f = H.life[i] / H.maxLife[i];
+        H.heat[2 * i + 1] = 0.25 * f + 0.75 * f * Math.sqrt(f);
+      }
+      H.geo.instanceCount = H.n; H.mesh.visible = H.glow.visible = H.n > 0;
+      if (H.n || was) for (const A of H.attrs) { A.clearUpdateRanges(); A.addUpdateRange(0, Math.max(1, H.n) * A.itemSize); A.needsUpdate = true; }
+    }
     kill(i) {
       const j = --this.n;
       if (i !== j) {
         for (let d = 0; d < 3; d++) { this.pos[3 * i + d] = this.pos[3 * j + d]; this.vel[3 * i + d] = this.vel[3 * j + d]; this.col[3 * i + d] = this.col[3 * j + d]; }
         this.size[i] = this.size[j]; this.size0[i] = this.size0[j]; this.alpha[i] = this.alpha[j]; this.glow[i] = this.glow[j];
-        this.life[i] = this.life[j]; this.maxLife[i] = this.maxLife[j]; this.kind[i] = this.kind[j];
+        this.life[i] = this.life[j]; this.maxLife[i] = this.maxLife[j]; this.kind[i] = this.kind[j]; this.floor[i] = this.floor[j];
       }
     }
-    clear() { this.n = 0; this.geo.setDrawRange(0, 0); }
+    clear() { this.n = 0; this.geo.setDrawRange(0, 0); this.hot.n = 0; this.hot.geo.instanceCount = 0; }
   }
 
-  return { initAudio, setEnabled, setTimeScale, listen, beginCapture, captureClock, endCapture, get sampleRate() { return ctx ? ctx.sampleRate : 48000; }, crunch, scatter, thud, pop, blowout, hit, beep, breakSound, clank, tear, glass, crack, structureUpdate, engineStart, engineUpdate, engineStop, fireUpdate, Particles, get enabled() { return enabled; },
+  // ---------------------------------------------------------------- marks on the road
+  /* Rubber left by sliding tyres and scratches gouged by metal (the games): ribbons lying on the ground
+   * that stay, the oldest going once `max` pieces are down. An id names a ribbon (a wheel, a corner
+   * of a wreck). lay(id, x, y, z, width, strength, gouge) carries it on to a new point, a piece every
+   * 20 cm or so (longer when fast); a jump of over 4 m (a gouge: 1.2 m), or lift(id), starts it afresh.
+   * One mesh, one draw call; only the new pieces go to the graphics card. */
+  class Marks {
+    constructor(scene, max = 3000, trails = 256) {
+      this.max = max; this.next = 0; this.used = 0; this.t = new Float32Array(6 * trails); this.on = new Uint8Array(trails); this.trails = trails;
+      this.e = new Float32Array(6 * trails);   // each trail's last edge: its two corners
+      const pos = this.pos = new Float32Array(12 * max), col = this.col = new Float32Array(16 * max), uv = this.uv = new Float32Array(8 * max), nrm = new Float32Array(12 * max), idx = new Uint32Array(6 * max);
+      for (let i = 0; i < 4 * max; i++) nrm[3 * i + 1] = 1;
+      for (let i = 0; i < max; i++) idx.set([4 * i, 4 * i + 1, 4 * i + 2, 4 * i + 1, 4 * i + 3, 4 * i + 2], 6 * i);
+      const g = this.geo = new T.BufferGeometry(), attr = (name, a, n) => { const A = new T.BufferAttribute(a, n).setUsage(T.DynamicDrawUsage); g.setAttribute(name, A); return A; };
+      this.attrs = [attr('position', pos, 3), attr('color', col, 4), attr('uv', uv, 2)];
+      g.setAttribute('normal', new T.BufferAttribute(nrm, 3)); g.setIndex(new T.BufferAttribute(idx, 1)); g.setDrawRange(0, 0);
+      // the tread's lines along it, soft edges, and grain so it isn't even
+      const W = 64, L = 128, px = new Uint8Array(4 * W * L), line = Float32Array.from({ length: W }, (_, i) => 0.7 + 0.3 * Math.sin(i * 0.9) * Math.sin(i * 2.3 + 1));
+      for (let y = 0; y < L; y++) for (let x = 0; x < W; x++) { const o = 4 * (y * W + x), edge = Math.min(1, Math.min(x, W - 1 - x) / 9); px[o] = px[o + 1] = px[o + 2] = 255; px[o + 3] = 255 * edge * line[x] * (0.62 + 0.38 * Math.random()); }
+      const tex = new T.DataTexture(px, W, L, T.RGBAFormat); tex.wrapT = T.RepeatWrapping; tex.magFilter = T.LinearFilter; tex.minFilter = T.LinearMipmapLinearFilter; tex.generateMipmaps = true; tex.anisotropy = 8; tex.needsUpdate = true;
+      const mesh = this.mesh = new T.Mesh(g, new T.MeshLambertMaterial({ map: tex, vertexColors: true, transparent: true, depthWrite: false, side: T.DoubleSide, polygonOffset: true, polygonOffsetFactor: -6, polygonOffsetUnits: -6 }));
+      mesh.frustumCulled = false; mesh.renderOrder = 1; mesh.visible = false;
+      scene.add(mesh);
+    }
+    lift(id) { this.on[id % this.trails] = 0; }
+    lay(id, x, y, z, width, strength, gouge) {
+      id %= this.trails;
+      const t = this.t, o = 6 * id, e = this.e, dx = x - t[o], dz = z - t[o + 2], d = Math.hypot(dx, dz);
+      if (!this.on[id] || d > (gouge ? 1.2 : 4)) { this.on[id] = 1; t[o] = x; t[o + 1] = y; t[o + 2] = z; t[o + 3] = 0; t[o + 4] = -1; return; }   // (its first piece starts at nothing)
+      if (d < 0.2) return;
+      const nx = -dz / d * width / 2, nz = dx / d * width / 2, first = t[o + 4] < 0, a0 = t[o + 3], a1 = Math.min(1, strength);
+      if (first) { e[o] = t[o] - nx; e[o + 1] = t[o + 1]; e[o + 2] = t[o + 2] - nz; e[o + 3] = t[o] + nx; e[o + 4] = t[o + 1]; e[o + 5] = t[o + 2] + nz; t[o + 4] = 0; }
+      const i = this.next, P = this.pos, C = this.col, U = this.uv, p = 12 * i, c = 16 * i, u = 8 * i;
+      for (let k = 0; k < 6; k++) P[p + k] = e[o + k];
+      e[o] = P[p + 6] = x - nx; e[o + 1] = P[p + 7] = y; e[o + 2] = P[p + 8] = z - nz; e[o + 3] = P[p + 9] = x + nx; e[o + 4] = P[p + 10] = y; e[o + 5] = P[p + 11] = z + nz;
+      const r = gouge ? 0.52 : 0.012, gr = gouge ? 0.48 : 0.012, b = gouge ? 0.44 : 0.014;
+      for (let k = 0; k < 4; k++) { C[c + 4 * k] = r; C[c + 4 * k + 1] = gr; C[c + 4 * k + 2] = b; C[c + 4 * k + 3] = k < 2 ? a0 : a1; }
+      const v0 = t[o + 4], v1 = v0 + d / 1.3;
+      U[u] = 0; U[u + 1] = v0; U[u + 2] = 1; U[u + 3] = v0; U[u + 4] = 0; U[u + 5] = v1; U[u + 6] = 1; U[u + 7] = v1;
+      t[o] = x; t[o + 1] = y; t[o + 2] = z; t[o + 3] = a1; t[o + 4] = v1 > 1000 ? v1 - 1000 : v1;
+      for (const A of this.attrs) { A.addUpdateRange(4 * A.itemSize * i, 4 * A.itemSize); A.needsUpdate = true; }
+      this.next = (i + 1) % this.max; this.used = Math.min(this.max, this.used + 1);
+      this.geo.setDrawRange(0, 6 * this.used); this.mesh.visible = true;
+    }
+    clear() { this.next = this.used = 0; this.on.fill(0); this.geo.setDrawRange(0, 0); this.mesh.visible = false; for (const A of this.attrs) A.clearUpdateRanges(); }
+  }
+
+  return { initAudio, setEnabled, setTimeScale, listen, beginCapture, captureClock, endCapture, get sampleRate() { return ctx ? ctx.sampleRate : 48000; }, crunch, scatter, thud, pop, blowout, hit, beep, breakSound, clank, tear, glass, crack, structureUpdate, engineStart, engineUpdate, engineStop, fireUpdate, scrape, Particles, Marks, get enabled() { return enabled; },
     explosion, cash, medal, ambience,
     setRecorded, recordedChoice, engineVoice, count, ui, passBy, crashClip, garage, trafficIdle,
     get soundState() { return { recorded, clips: Object.keys(clips).length, engine: engine ? (engine.sample ? 'recorded' : 'synthesized') : null }; } };

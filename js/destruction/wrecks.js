@@ -17,6 +17,12 @@
  * a vehicle is totalled: it catches fire, and after a fuse it explodes. A gas tanker goes up at a
  * third of that, quickly.
  *
+ * Dents (opts.dents). Each body has a cage of 10 x 3 x 4 points over its box. A hit pushes the points
+ * near it in along the contact normal, by CRUSH metres for each m/s over the damage's own 2.5 m/s, and
+ * they stay there; the hull's spheres move with them, so what's dented is dented for the contacts too.
+ * Within one hit (HIT_WINDOW) a point takes the deepest push, not their sum; the next hit adds to it.
+ * b.cage is the points' offsets (x, y, z each, in the body's frame), a new array whenever it changes.
+ *
  * Explosions push everything in their radius away from below (exaggerated: cars are thrown into
  * the air, spinning), and damage it, which can set off the next one.
  *
@@ -38,6 +44,7 @@ const DestructionWrecks = (() => {
   const SLEEP_V = 0.2, SLEEP_W = 0.25, SLEEP_T = 0.6;
   const VMAX = 50, WMAX = 10;
   const DAMAGE_SCALE = 1.6, HIT_WINDOW = 0.15;
+  const CAGE = [10, 3, 4], CRUSH = 0.035, CRUSH_MAX = 0.6, CRUSH_LIM = [0.25, 0.4, 0.4];   // (the most a point moves, by the box's sizes)
   // explosions by what blows up: radius (m), and the speed (m/s) it gives a 1.5 t car at its middle
   const BLAST = { car: [9, 14], truck: [11, 16], bus: [12, 16], tanker: [28, 26], pump: [15, 20], crashbreaker: [12, 18] };
 
@@ -83,7 +90,23 @@ const DestructionWrecks = (() => {
     return out;
   }
 
-  /* level: junction.js (groundAt, terrain, collidersNear); opts: { seed, damage: RaceWorld.damage }
+  // the cage's offset at a point l of body b (its own coordinates)
+  function cageAt(b, l, out = [0, 0, 0]) {
+    const [nx, ny, nz] = CAGE, C = b.cage, g = [0, 0, 0], f = [0, 0, 0];
+    for (let i = 0; i < 3; i++) {
+      const u = Math.max(0, Math.min(1, (l[i] - b.lo[i]) / (b.hi[i] - b.lo[i]))) * (CAGE[i] - 1);
+      g[i] = Math.min(CAGE[i] - 2, Math.floor(u)); f[i] = u - g[i];
+    }
+    out[0] = out[1] = out[2] = 0;
+    for (let c = 0; c < 8; c++) {
+      const i = c & 1, j = (c >> 1) & 1, k = c >> 2, w = (i ? f[0] : 1 - f[0]) * (j ? f[1] : 1 - f[1]) * (k ? f[2] : 1 - f[2]);
+      const o = 3 * (((g[0] + i) * ny + g[1] + j) * nz + g[2] + k);
+      out[0] += w * C[o]; out[1] += w * C[o + 1]; out[2] += w * C[o + 2];
+    }
+    return out;
+  }
+
+  /* level: junction.js (groundAt, terrain, collidersNear); opts: { seed, damage: RaceWorld.damage, dents }
    * -> the pile-up (see the returned object) */
   function create(level, opts = {}) {
     const damageCurve = opts.damage || ((dv) => Math.max(0, dv - 2.5) ** 2 / 650);
@@ -103,7 +126,7 @@ const DestructionWrecks = (() => {
 
     /* o: { kind ('car' | 'truck' | 'bus' | 'tanker' | 'player' | 'chunk'), key (model), p, q, v, w,
      *   m, lo, hi (the box in body coordinates; or size [L, H, W] about the middle), value, paint,
-     *   explosive, kinematic, ref (the game's), rMax } */
+     *   explosive, kinematic, ref (the game's), rMax, stiff (never dented) } */
     function add(o) {
       const lo = o.lo || [-o.size[0] / 2, -o.size[1] / 2, -o.size[2] / 2], hi = o.hi || [o.size[0] / 2, o.size[1] / 2, o.size[2] / 2];
       const L = hi[0] - lo[0], H = hi[1] - lo[1], W = hi[2] - lo[2], m = o.m;
@@ -114,8 +137,10 @@ const DestructionWrecks = (() => {
         lo, hi, spheres: hull(lo, hi, o.rMax || (o.kind === 'chunk' ? 0.3 : L > 7 ? 0.85 : 0.55)),
         kinematic: !!o.kinematic, awake: true, still: 0,
         value: o.value || 0, damage: o.damage || 0, paid: 0, totalled: false, explosive: !!o.explosive,
-        hitUntil: -1, hitWorst: 0, burn: -1, fuse: 0, exploded: false, dents: [0, 0, 0, 0, 0],
+        hitUntil: -1, hitWorst: 0, burn: -1, fuse: 0, exploded: false,
+        stiff: !opts.dents || !!o.stiff || o.kind === 'chunk' || o.kind === 'proxy', cage: null, pressUntil: -1, pressed: null, dented: false,
       };
+      b.hull = b.spheres;
       b.rad = Math.max(...b.spheres.map(s => Math.hypot(s[0], s[1], s[2]) + s[3]));
       bodies.push(b);
       if (b.value) ledger.wrecked++;
@@ -154,19 +179,51 @@ const DestructionWrecks = (() => {
       if (d <= b.hitWorst) return;
       const add = d - b.hitWorst;
       b.hitWorst = d;
-      dent(b, P, add);
       settle(b, b.damage + add, P);
       events.push({ type: 'hit', body: b, dv, x: P[0], y: P[1], z: P[2] });
     }
-    // where it's dented (for the drawing): front, rear, left, right, roof crush 0..1
-    function dent(b, P, amount) {
-      const l = rot(conj(b.q), [P[0] - b.p[0], P[1] - b.p[1], P[2] - b.p[2]]);
-      const L = b.hi[0] - b.lo[0], W = b.hi[2] - b.lo[2], H = b.hi[1] - b.lo[1];
-      const fx = (l[0] - (b.lo[0] + b.hi[0]) / 2) / (L / 2), fz = (l[2] - (b.lo[2] + b.hi[2]) / 2) / (W / 2), fy = (l[1] - (b.lo[1] + b.hi[1]) / 2) / (H / 2);
-      const k = amount * 1.4;
-      if (fy > 0.55) b.dents[4] = Math.min(1, b.dents[4] + k);
-      else if (Math.abs(fx) * 0.9 > Math.abs(fz)) b.dents[fx > 0 ? 0 : 1] = Math.min(1, b.dents[fx > 0 ? 0 : 1] + k);
-      else b.dents[fz < 0 ? 2 : 3] = Math.min(1, b.dents[fz < 0 ? 2 : 3] + k);
+    // a hit at speed dv at P (world), with normal n into the body, dents it there
+    function press(b, P, n, dv) {
+      if (b.stiff || b.kinematic || !(dv > 2.5)) return;
+      const qi = conj(b.q); pressLocal(b, rot(qi, [P[0] - b.p[0], P[1] - b.p[1], P[2] - b.p[2]]), rot(qi, n), dv);
+    }
+    function pressLocal(b, l, d, dv) {
+      const [nx, ny, nz] = CAGE, N = nx * ny * nz, depth = Math.min(CRUSH_MAX, CRUSH * (dv - 2.5));
+      if (now > b.pressUntil) { b.pressUntil = now + HIT_WINDOW; if (b.pressed) b.pressed.fill(0); else b.pressed = new Float32Array(N); }
+      if (!b.dented) { b.cage = b.cage ? b.cage.slice() : new Float32Array(3 * N); b.dented = true; }   // (a new array each step it changes)
+      // points within reach: 0.55 m and more for a deep dent, at least a cage cell
+      const C = b.cage, size = [0, 1, 2].map(i => b.hi[i] - b.lo[i]), R = [0, 1, 2].map(i => Math.max(0.55 + 1.2 * depth, 1.15 * size[i] / (CAGE[i] - 1)));
+      const w = new Float32Array(N);
+      let top = 0;
+      for (let i = 0, a = 0; i < nx; i++) for (let j = 0; j < ny; j++) for (let k = 0; k < nz; k++, a++) {
+        const x = (b.lo[0] + size[0] * i / (nx - 1) + C[3 * a] - l[0]) / R[0], y = (b.lo[1] + size[1] * j / (ny - 1) + C[3 * a + 1] - l[1]) / R[1], z = (b.lo[2] + size[2] * k / (nz - 1) + C[3 * a + 2] - l[2]) / R[2];
+        const e = 1 - x * x - y * y - z * z;
+        if (e > 0) { w[a] = e * e; top = Math.max(top, w[a]); }
+      }
+      if (!(top > 0.05)) return;
+      for (let a = 0; a < N; a++) {
+        const add = depth * w[a] / top - b.pressed[a];
+        if (!(add > 0)) continue;
+        b.pressed[a] += add;
+        for (let i = 0; i < 3; i++) { const lim = CRUSH_LIM[i] * size[i]; C[3 * a + i] = Math.max(-lim, Math.min(lim, C[3 * a + i] + d[i] * add)); }
+      }
+    }
+    // the same for a hit the pile-up didn't see itself (a vehicle still driving, just struck): in through
+    // the side of the box nearest P
+    function strike(b, P, dv) {
+      if (b.stiff || !(dv > 2.5)) return;
+      const l = rot(conj(b.q), [P[0] - b.p[0], P[1] - b.p[1], P[2] - b.p[2]]), d = [0, 0, 0], u = (i) => (2 * l[i] - b.lo[i] - b.hi[i]) / (b.hi[i] - b.lo[i]);
+      const ax = Math.abs(u(0)) > Math.abs(u(2)) ? 0 : 2, s = Math.sign(u(ax)) || 1;
+      for (let i = 0; i < 3; i++) l[i] = Math.max(b.lo[i], Math.min(b.hi[i], l[i]));
+      l[ax] = s > 0 ? b.hi[ax] : b.lo[ax]; d[ax] = -s;
+      pressLocal(b, l, d, dv);
+      dentHull(b);
+    }
+    // the hull's spheres go in with the metal they touch (the box's side faces beside them)
+    function dentHull(b) {
+      b.dented = false;
+      const skin = (s) => [0, 1, 2].map(i => i === 1 ? s[1] : s[i] - s[3] < b.lo[i] + 0.01 ? b.lo[i] : s[i] + s[3] > b.hi[i] - 0.01 ? b.hi[i] : s[i]);
+      b.spheres = b.hull.map(s => { const o = cageAt(b, skin(s)); return [s[0] + o[0], s[1] + o[1], s[2] + o[2], s[3]]; });
     }
     // the body's damage rises to d: pay for it; totalled: on fire, and a fuse
     function settle(b, d, P) {
@@ -390,8 +447,10 @@ const DestructionWrecks = (() => {
       for (const c of live) if (c.vn0 < -2.5) {
         const dv = -c.vn0 * (1 + c.e);
         touch(c.a, dv * c.dvShare, c.P, c.n);
-        if (c.b) touch(c.b, dv * (1 - c.dvShare), c.P, c.n);
+        press(c.a, c.P, c.n, dv * c.dvShare);
+        if (c.b) { touch(c.b, dv * (1 - c.dvShare), c.P, c.n); press(c.b, c.P, [-c.n[0], -c.n[1], -c.n[2]], dv * (1 - c.dvShare)); }
       }
+      for (const b of bodies) if (b.dented) dentHull(b);
       for (let it = 0; it < ITER; it++) for (const c of live) solve(c);
       for (const b of bodies) {
         if (b.held) { integrate(b, dt); continue; }   // held: steady on
@@ -416,13 +475,22 @@ const DestructionWrecks = (() => {
       return { events, touches };
     }
 
+    // how a contact slides (m/s along the surface; of a over b), for the sparks: contacts are the last
+    // step's, only to be looked at
+    function slip(c, out) {
+      const v = relVel(c), vn = dot(v, c.n);
+      for (let i = 0; i < 3; i++) out[i] = v[i] - vn * c.n[i];
+      return out;
+    }
+
     return {
-      bodies, add, remove, hold, release, step, explode, wake, pay, ledger, events, BLAST,
+      contacts, slip,
+      bodies, add, remove, hold, release, step, explode, wake, pay, strike, ledger, events, BLAST,
       applyImpulse, settle: (b, d, P) => settle(b, d, P || b.p), get now() { return now; },
       yawQ, fromAxes, rot, qmul, conj,
     };
   }
 
-  return { create, hull, yawQ, fromAxes, rot, qmul, conj, DAMAGE_SCALE, BLAST };
+  return { create, hull, cageAt, yawQ, fromAxes, rot, qmul, conj, CAGE, DAMAGE_SCALE, BLAST };
 })();
 if (typeof module === 'object' && module.exports) module.exports = DestructionWrecks;

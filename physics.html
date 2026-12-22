@@ -7,6 +7,14 @@
 <title>The physics · Car Crash Simulation</title>
 <meta name="description" content="How Car Crash Simulation works: the vehicle lattice and its XPBD solver, contacts, destruction, the GPU solver, crash-test dummies and injury criteria, and every equation with its source.">
 <meta name="theme-color" content="#06070a">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Car Crash Simulation">
+<meta property="og:title" content="The physics · Car Crash Simulation">
+<meta property="og:description" content="How Car Crash Simulation works: the vehicle lattice and its XPBD solver, contacts, destruction, the GPU solver, crash-test dummies and injury criteria, and every equation with its source.">
+<meta property="og:url" content="https://car-crash-simulation.vercel.app/physics.html">
+<meta property="og:image" content="https://car-crash-simulation.vercel.app/media/poster.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='15' fill='%23111'/%3E%3Cpath d='M16 16V3a13 13 0 0 1 13 13zM16 16v13A13 13 0 0 1 3 16z' fill='%23f5c518'/%3E%3C/svg%3E">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:ital,wght@0,600;0,700;0,800;1,700;1,800;1,900&family=Barlow:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700&display=swap">
@@ -89,7 +97,7 @@
     </ol>
   </nav>
   <article class="doc">
-<div class="note"><strong>About the numbers</strong> Car Crash Simulation is an independent project for demonstration and teaching. Its physics follows real crash-test practice, but it hasn't been validated against physical crash tests. Use it to compare settings and see trends, not to predict real-world injuries.</div>
+<div class="note"><strong>About the numbers</strong> Car Crash Simulation is an independent project for demonstration and teaching. Its physics follows real crash-test practice, but it isn't a validated model. Compared with public 56&nbsp;km/h barrier tests of three of its cars, 10 of 24 measures fall within the scatter of the real tests; the hits are too hard at first and two of the three peaks are too high. Use it to compare settings and see trends, not to predict real-world injuries.</div>
 <h2 id="how-the-physics-works" data-no="Chapter 01">How the physics works</h2>
 <p>All the vehicle physics is in <code>js/physics.js</code>. Units are SI throughout. Car-local axes are x forward, y up, z right, with the ground at y = 0. The rigid barrier's face is at x = 0, and the car approaches from −x.</p>
 <h3 id="1-the-vehicle-as-a-lattice">1. The vehicle as a lattice</h3>
@@ -127,7 +135,7 @@
 Δλ     = −(C + γ·ẋ_rel) / ((1 + γ)(w_a + w_b) + α/Δt²)
 x_a   −= w_a·Δλ·n,   x_b += w_b·Δλ·n            (n: unit vector from a to b)</code></pre>
 <p>Stiffness is physical. A spring of stiffness <em>k</em> behaves like one, independent of the step size, and each spring carries 8% of critical damping.</p></li>
-<li><strong>Plastic yield.</strong> If the spring's elastic strain after the correction exceeds its yield strain, the excess flows plastically: <strong>the rest length moves</strong>. The steel stays bent instead of springing back. The work done, yield force × plastic flow, is booked as plastic deformation energy, and the accumulated plastic strain is stored per spring. Rest lengths are clamped to 0.25–1.8× their original length, which models crushed structure bottoming out.</li>
+<li><strong>Plastic yield.</strong> If the spring's elastic strain after the correction exceeds its yield strain, the excess flows plastically: <strong>the rest length moves</strong>. The steel stays bent instead of springing back. The stretch energy this takes out of the spring is booked as plastic deformation energy, and the accumulated plastic strain is stored per spring. Rest lengths are clamped to 0.25–1.8× their original length, which models crushed structure bottoming out.</li>
 <li><strong>Contacts.</strong> Penetrating nodes are pushed out (next section).</li>
 <li><strong>Friction.</strong> Coulomb friction at every contact. The kinetic energy it removes, net of what went into springs and height, is booked as friction heat.</li>
 <li><strong>Velocities.</strong> <em>v = (x − x*) / Δt</em>, then a velocity pass for contacts with rigid bodies.</li>
@@ -144,6 +152,7 @@ x_a   −= w_a·Δλ·n,   x_b += w_b·Δλ·n            (n: unit vector from a
 <tr><td>Honeycomb face</td><td>A 5 cm grid of aluminium cells in front of the offset barrier. A node presses on the cells under its share of the lattice face. Below their crush stress (0.34 MPa, or 1.7 MPa in the front strip) they stop it; above it they crush at constant force and bottom out when nearly flat. A cell's crush per step is capped at the node's forward advance, so sideways sliding can't crush it. The crush work is a separate energy channel.</td></tr>
 <tr><td>Vehicle against vehicle</td><td>All cars' lattices run in one solver. Nodes of different cars meet as spheres, found through a spatial hash of the overlap of their bounding boxes, with friction 0.4. Crushed fronts interlock, so these contacts only cancel approach (at most 2 cm/s of separation); pushing nodes apart would pump energy in.</td></tr>
 <tr><td>Debris</td><td>Parts and wheels that came off are rigid bodies with contact points on their outline, colliding with the ground, barrier and bricks.</td></tr>
+<tr><td>Debris against the cars</td><td>Every 0.5 ms each contact point is traced back through the deformed lattice to its place in the undeformed car. If that is inside the car's outline (its profile from the side, its width at each height), the point is pushed out through the face it came in by, friction 0.4. For its first 0.1 s a part folds: each point carries at most 300 N, because the lattice's strength already includes the panels'.</td></tr>
 </tbody></table></div>
 <h3 id="4-the-brick-wall">4. The brick wall</h3>
 <p>The wall has 366 bricks (40 × 20 × 25 cm, 2,000 kg/m³) in 12 courses, between two concrete pillars. Each brick is a rigid body: position, quaternion, linear and angular velocity, and the gyroscopic term for free spin.</p>
@@ -155,8 +164,8 @@ x_a   −= w_a·Δλ·n,   x_b += w_b·Δλ·n            (n: unit vector from a
 <h3 id="5-destruction">5. Destruction</h3>
 <p>Imported cars are split into named parts: bumpers, hood, fenders, doors, trunk or tailgate, mirrors, glass panes, lamps and wheels.</p>
 <ul>
-<li><p><strong>Panels ride on the lattice</strong> until the springs they're mounted on have yielded far enough (mean plastic strain), then <strong>come off as rigid debris</strong> that keeps its crushed shape.</p>
-<div class="table-wrap"><table><thead><tr><th>Part</th><th>Mass</th><th>Comes off at (mean plastic strain of its mounts)</th></tr></thead><tbody>
+<li><p><strong>Panels ride on the lattice</strong> until the springs they're mounted on have yielded far enough (mean plastic strain), then <strong>come off as rigid debris</strong> that keeps its crushed shape. A hood, door or trunk lid first swings on its hinges (below).</p>
+<div class="table-wrap"><table><thead><tr><th>Part</th><th>Mass</th><th>Comes loose at (mean plastic strain of its mounts)</th></tr></thead><tbody>
 <tr><td>Front / rear bumper</td><td>9 / 7 kg</td><td>16.5% / 15%</td></tr>
 <tr><td>Hood</td><td>15 kg</td><td>25%</td></tr>
 <tr><td>Fender</td><td>4 kg</td><td>18%</td></tr>
@@ -166,6 +175,12 @@ x_a   −= w_a·Δλ·n,   x_b += w_b·Δλ·n            (n: unit vector from a
 </tbody></table></div>
 <p><em>Dramatic</em> damage multiplies every limit by 0.3.</p></li>
 <li><strong>Conservation at the break.</strong> A debris body's mass is taken out of the nodes it sat on. Its velocity comes from their momentum. Its angular velocity is <em>I⁻¹L</em>, clamped so kinetic energy can't rise; the kinetic energy given up is booked as fracture energy. The headless check fails if a break changes total momentum or energy.</li>
+<li><strong>Hinges.</strong> A hood that comes loose swings on its rear edge, a door or trunk lid on its front edge, a pickup's tailgate on its bottom edge, until the hinges break:
+<ul>
+<li>It is a flat panel turning in the cabin's frame under gravity and the car's deceleration, which throws doors and lids open and presses a hood shut.</li>
+<li>As the front crushes, the hood's front edge rides on it, so the hood stands up.</li>
+<li>Its mass stays in the lattice until the hinges break: at 30 kN, or when it hits its stop (hood 100°, lid 95°, door 75°). It then leaves with its nodes' momentum, and with as much of its swing as the energy they lose can pay for.</li>
+</ul></li>
 <li><strong>Wheels</strong> are lattice nodes until their mount yields (30% mean plastic strain) or the hub is shoved back 45 cm; then they come off as rigid wheels spinning at their rolling speed. A <strong>tyre bursts</strong> when the rim meets an obstacle or the hub is shoved back 20 cm. It then goes flat over 50 ms, keeping 25% of its sidewall height, and its rolling resistance rises.</li>
 <li><p><strong>Glass and lamps</strong> are decided after the run, from the recorded strain of the structure around each pane:</p>
 <ul>
@@ -182,7 +197,7 @@ x_a   −= w_a·Δλ·n,   x_b += w_b·Δλ·n            (n: unit vector from a
 <li><strong>The crash pulse.</strong> The cabin velocity is resampled onto a uniform 0.1 ms grid, differentiated and filtered with an SAE J211 CFC 60 filter (a phaseless 4-pole Butterworth). It gives the deceleration, Δv, peak g and time to stop.</li>
 <li><strong>Crush and intrusion.</strong> Crush is how far the front face has moved back relative to the cabin (mean of the front column). Cabin intrusion is how far the dash has moved toward the seat.</li>
 <li><strong>Lab measurement points.</strong> Steering column, brake pedal, toe pan, hinge pillar, B-pillar and door points are embedded in the lattice. They are measured in a frame fitted (least squares, polar decomposition) to the undamaged rear corner of the cabin, so the car's own rotation doesn't count as intrusion.</li>
-<li><strong>Energy.</strong> The books hold: car and debris kinetic energy (with wheel spin), elastic, plastic, fracture, friction, gravity and honeycomb crush. Position-based dynamics can't attribute contact, structural damping and numerical losses separately, so they form one residual channel, "contact, damping &amp; solver". The energy chart shows where the initial ½mv² went.</li>
+<li><strong>Energy.</strong> The books hold: car and debris kinetic energy (with wheel spin), elastic, plastic, fracture, friction, gravity and honeycomb crush. What contacts, structural damping and the solver's own error take isn't tracked while the crash runs, so they form one residual channel, "contact, damping &amp; solver" (<a href="#whats-in-contact-damping--solver">what's in it</a>). The energy chart shows where the initial ½mv² went.</li>
 </ul>
 <h3 id="7-the-approach">7. The approach</h3>
 <p><code>js/guidance.js</code> drives the car on a kinematic bicycle model:</p>
@@ -211,39 +226,70 @@ x_a   −= w_a·Δλ·n,   x_b += w_b·Δλ·n            (n: unit vector from a
 <p>Rear impacts, which cause most fuel-tank fires, aren't simulated, so there is no fuel-tank rule.</p>
 <h3 id="9-the-gpu-solver-optional">9. The GPU solver (optional)</h3>
 <p><code>js/gpu-lattice.js</code> runs the car lattice on the graphics card with WebGPU compute shaders (WGSL). Choose <strong>GPU</strong> under <em>Physics solver</em> in the free simulator or a lab, or add <code>?solver=gpu</code> to the URL.</p>
-<p><strong>What it covers.</strong> The rigid barrier, the offset barrier with or without its honeycomb face, the pole (with the low-friction carrier), and several vehicles crashing into each other: every crash the labs set up. The brick wall isn't covered, so the free simulator's brick-wall runs stay on the CPU. In GPU runs parts don't come off and tyres don't burst, because detaching a part changes the lattice and that bookkeeping stays on the CPU. If the GPU can't take a set-up, the CPU solves it and the results say why.</p>
+<p><strong>What it covers.</strong> The rigid barrier, the offset barrier with or without its honeycomb face, the pole (with the low-friction carrier), and several vehicles crashing into each other: every crash the labs set up. Also the free simulator's brick wall, and parts, wheels and tyres that give way. Uneven ground (a crash on a hill in the games) is covered too; a brick wall with several cars isn't. If the GPU can't take a set-up, the CPU solves it and the results say why.</p>
 <ul>
 <li><strong>The same equations.</strong> Each step runs predict, the XPBD springs with damping and plastic yield (same formulas and limits as section 2), the contacts (section 3), Coulomb friction, then velocities.</li>
 <li><strong>A different order.</strong> The CPU projects the springs one after the other (Gauss-Seidel). On the GPU they are split by greedy colouring into groups where no two springs share a node: 27–28 groups for these cars. Each group is projected in parallel and the groups run one after the other. It is the same method in a different order.</li>
 <li><strong>Car against car.</strong> Each node checks every node of the other cars, tiled through the GPU's workgroup memory. Its share of each correction comes from the same positions (Jacobi), rather than the contacts being solved one after the other. The contacts are kept per node for friction.</li>
 <li><strong>Honeycomb.</strong> One thread per lane of nodes (one behind the other at the same height and side position) crushes the cells in the CPU's order. Cells are claimed atomically, so a cell still counts toward one node per step.</li>
-<li><strong>32-bit floats.</strong> The GPU uses 32-bit floats, the CPU 64-bit. The car sits near the barrier at x = 0, so positions keep sub-micrometre resolution.</li>
+<li><strong>Parts coming off.</strong> The mounts, hinges, tyres and loose parts stay on the CPU, with the same code as for its own runs. After each batch the CPU goes through the same steps for the loose parts only, with the lattice moving from its old state to its new one, checks what gives way, and sends the GPU the car's new masses and tyre radii. What the loose parts push back into the car reaches it one batch later, as a steady push spread over that batch.</li>
+<li><strong>The brick wall.</strong> The bricks are rigid bodies on the GPU too: mortar joints in 12 groups that share no brick, contacts of nodes with bricks (up to 4 per node) and of bricks with each other (up to 12 per brick), friction, and the heat of the breaking joints. Which bricks have lost their support, and the wall's hits on loose parts, are worked out on the CPU between batches.</li>
+<li><strong>32-bit floats.</strong> The GPU uses 32-bit floats, the CPU 64-bit. Two things keep the rounding harmless:
+<ul>
+<li><strong>Near the car.</strong> The tests' barriers are at x = 0. In the games, hundreds of metres out, positions are kept from a point that moves along with the cars, in whole metres. Otherwise they would be rounded to 0.03 mm, which is 0.3 m/s over a 0.1 ms step.</li>
+<li><strong>Velocities add up.</strong> A node's new velocity is its old one plus what the step's forces and corrections add, not its movement divided by the step. Movement alone loses what rounds away: 2 m up, a whole step of gravity (1e-7 m).</li>
+</ul></li>
 <li><strong>Batches.</strong> The steps run in batches, one recorded frame's worth each (1 ms during the pulse, up to 10 ms later). After each batch the state is read back: positions, velocities, rest lengths, plastic strain and work, contact impulses (for the barrier's load cell, each car's contact force and the events), the honeycomb's crush and crush work, and the step of first contact. The CPU then records the frame, telemetry and energies with the same code as for its own runs.</li>
-<li><strong>Energy books.</strong> Friction heat isn't tracked on the GPU, so it is counted in the "contact, damping &amp; solver" share.</li>
+<li><strong>Energy books.</strong> Friction heat is worked out as on the CPU, by three small passes around the friction step: the kinetic energy it removes, less what went into the springs and into height.</li>
 </ul>
-<p><code>node tools/gpu-check.js</code> runs the same crashes with both solvers in headless Chrome. These are crashes in which nothing comes off on the CPU either. Results on an AMD RDNA 3 GPU:</p>
+<p><code>node tools/gpu-check.js</code> runs the same crashes with both solvers in headless Chrome. Results on an AMD RDNA 3 GPU, first for crashes in which nothing comes off:</p>
 <div class="table-wrap"><table><thead><tr><th>Crash</th><th>Crush</th><th>Peak (CFC 60)</th><th>Δv</th><th>Plastic energy</th><th>Time: CPU / GPU</th></tr></thead><tbody>
-<tr><td>Lab sedan, 56 km/h</td><td>543 / 543 mm</td><td>57.5 / 56.8 g</td><td>66.1 / 66.1 km/h</td><td>61.4 / 61.5%</td><td>0.6 / 4.0 s</td></tr>
-<tr><td>Lexus, 56 km/h</td><td>583 / 582 mm</td><td>69.1 / 68.0 g</td><td>66.0 / 66.0 km/h</td><td>63.1 / 63.1%</td><td>1.4 / 2.6 s</td></tr>
-<tr><td>Mustang, 48 km/h</td><td>552 / 553 mm</td><td>35.0 / 34.4 g</td><td>55.7 / 55.8 km/h</td><td>73.9 / 73.9%</td><td>1.1 / 2.5 s</td></tr>
+<tr><td>Lab sedan, 56 km/h</td><td>543 / 543 mm</td><td>57.5 / 56.8 g</td><td>66.1 / 66.1 km/h</td><td>65.2 / 65.3%</td><td>0.7 / 3.8 s</td></tr>
+<tr><td>Lexus, 56 km/h</td><td>583 / 582 mm</td><td>69.1 / 68.0 g</td><td>66.0 / 66.0 km/h</td><td>66.5 / 66.5%</td><td>1.5 / 3.2 s</td></tr>
+<tr><td>Mustang, 48 km/h</td><td>552 / 553 mm</td><td>35.0 / 34.4 g</td><td>55.7 / 55.8 km/h</td><td>76.6 / 76.6%</td><td>1.1 / 2.9 s</td></tr>
 </tbody></table></div>
 <p>The peak deceleration comes out 1–2% lower on the GPU. Its telemetry is taken once per recorded frame (1 ms) rather than every 0.1 ms step, so the filtered peak is a little smoother.</p>
-<p>The labs' crashes (CPU / GPU). On the CPU some parts came off; on the GPU none can, so these aren't quite the same crash:</p>
+<p><strong>When parts come loose</strong> at 150 km/h into the rigid barrier (ms after contact, CPU / GPU):</p>
+<div class="table-wrap"><table><thead><tr><th>Part</th><th>Lexus, realistic</th><th>Mustang, realistic</th><th>Lexus, dramatic</th></tr></thead><tbody>
+<tr><td>Front bumper</td><td>14.3 / 14.3</td><td>18.3 / 17.3</td><td>2.8 / 2.3</td></tr>
+<tr><td>Hood</td><td>31.3 / 31.3</td><td>26.8 / 26.3</td><td>6.3 / 5.3</td></tr>
+<tr><td>Front fenders (left, right)</td><td>32.8, 32.3 / 32.3, 32.3</td><td>29.3, 29.8 / 29.3, 29.3</td><td>15.8, 16.3 / 15.3, 15.3</td></tr>
+<tr><td>Front tyres burst</td><td>20.3 / 20.3</td><td>18.8 / 18.8</td><td>20.3 / 20.3</td></tr>
+<tr><td>Front wheels</td><td>stay on</td><td>36.8 / 36.8</td><td>20.8 / 20.3</td></tr>
+<tr><td>Doors</td><td>stay shut</td><td>stay shut</td><td>36.3–39.3 / 36.3–39.3</td></tr>
+</tbody></table></div>
+<p>Crush, peak, Δv and plastic energy agree within 2% in these. What happens later than 0.3 s (a swinging door tearing its last hinge) differs from run to run and isn't compared.</p>
+<p><strong>The brick wall</strong> at 56 km/h (CPU / GPU). Which joints fail is chaotic: on the CPU alone, a tenth of a km/h changes the number of broken joints by hundreds. So these are means of three crashes at 55.9, 56 and 56.1 km/h:</p>
+<div class="table-wrap"><table><thead><tr><th>Car, mortar</th><th>Crush</th><th>Peak</th><th>Δv</th><th>Plastic energy</th></tr></thead><tbody>
+<tr><td>Lab sedan, weak</td><td>214 / 230 mm</td><td>36.7 / 35.7 g</td><td>56.2 / 56.2 km/h</td><td>31.2 / 30.1%</td></tr>
+<tr><td>Lab sedan, standard</td><td>342 / 365 mm</td><td>37.0 / 36.2 g</td><td>56.3 / 56.1 km/h</td><td>39.3 / 40.1%</td></tr>
+<tr><td>Lab sedan, strong</td><td>523 / 541 mm</td><td>50.1 / 50.2 g</td><td>59.6 / 65.8 km/h</td><td>61.7 / 65.3%</td></tr>
+<tr><td>Lexus, standard</td><td>265 / 241 mm</td><td>51.1 / 49.9 g</td><td>54.8 / 56.4 km/h</td><td>34.3 / 32.9%</td></tr>
+</tbody></table></div>
+<p>Behind the strong mortar the car bounces back harder on the GPU, because its joints are solved in another order and fewer of them fail. Solving them in the GPU's order on the CPU moves its Δv the same way, to 62–65 km/h.</p>
+<p><strong>The labs' crashes.</strong> The same parts come loose in both:</p>
 <div class="table-wrap"><table><thead><tr><th>Lab crash</th><th>What the lab reports</th><th>CPU</th><th>GPU</th></tr></thead><tbody>
-<tr><td>Overlap 40%, honeycomb, 40 mph</td><td>peak, crush, honeycomb crushed</td><td>27.6 g, 503 mm, 397 mm</td><td>27.6 g, 520 mm, 390 mm</td></tr>
-<tr><td>Overlap 25%, rigid, 40 mph</td><td>peak, crush, hinge pillar</td><td>25.3 g, 428 mm, 158 mm</td><td>25.7 g, 438 mm, 144 mm</td></tr>
-<tr><td>Two cars (Mustang vs 2,400 kg Lexus), 40 mph each</td><td>Δv A / B</td><td>79.8 / 63.4 km/h</td><td>79.7 / 63.5 km/h</td></tr>
-<tr><td>Side, barrier trolley 37 mph, mild steel</td><td>B-pillar, Δv</td><td>252 mm, 38.9 km/h</td><td>253 mm, 38.5 km/h</td></tr>
+<tr><td>Overlap 40%, honeycomb, 40 mph</td><td>peak, crush, honeycomb crushed</td><td>27.6 g, 502 mm, 398 mm</td><td>27.5 g, 520 mm, 390 mm</td></tr>
+<tr><td>Overlap 25%, rigid, 40 mph</td><td>peak, crush, hinge pillar</td><td>25.4 g, 428 mm, 157 mm</td><td>25.0 g, 429 mm, 156 mm</td></tr>
+<tr><td>Two cars (Mustang vs 2,400 kg Lexus), 40 mph each</td><td>Δv A / B</td><td>79.6 / 63.2 km/h</td><td>79.8 / 63.6 km/h</td></tr>
+<tr><td>Side, barrier trolley 37 mph, mild steel</td><td>B-pillar, Δv</td><td>252 mm, 38.7 km/h</td><td>252 mm, 38.5 km/h</td></tr>
 <tr><td>Side, pole 20 mph</td><td>B-pillar, Δv</td><td>42.7 mm, 49.7 km/h</td><td>42.6 mm, 49.3 km/h</td></tr>
 </tbody></table></div>
-<p><strong>In the games.</strong> Race and Destruction can run their crashes on the GPU too (the <strong>Crash physics</strong> button). The <code>world</code> barrier is covered there: up to 160 boxes and posts, as one distance field (the nearest shape's distance and normal), boxes that move at a steady speed (contacts and friction relative to the box), and roofs, which act as a floor for the nodes above them. Cars that start in the air, at a height and pitch, are set up on the CPU before the first step. <code>gpu-check.js</code> compares three such crashes with the CPU: a Lexus at 56 km/h into a box wall turned 30°, a tanker-sized box at 15 m/s into a stopped Lexus, and a Lexus and a Mustang head-on at 80 km/h each between a building and a lamp post.</p>
-<p><strong>At this lattice size the GPU is slower.</strong> The cars have about 1,000 nodes and 10,000 springs, and every 0.1 ms step is about 30 small compute dispatches, plus a read-back every recorded frame. The GPU pays off on finer lattices. Same check, the lab sedan's lattice refined, first 150 ms after contact:</p>
+<p><strong>In the games.</strong> Race and Destruction can run their crashes on the GPU too (the <strong>Crash physics</strong> button). The <code>world</code> barrier is covered there: up to 160 boxes and posts, as one distance field (the nearest shape's distance and normal), boxes that move at a steady speed (contacts and friction relative to the box), and roofs, with the CPU's contact rule. Cars that start in the air, at a height and pitch, are set up on the CPU before the first step. <code>gpu-check.js</code> compares such crashes with the CPU:</p>
+<ul>
+<li>a Lexus at 56 km/h into a box wall turned 30°, and into one 360 m from the origin;</li>
+<li>a car tumbling over a 0.8 m barrier at 144 km/h, as a takedown starts;</li>
+<li>a tanker-sized box at 15 m/s into a stopped Lexus;</li>
+<li>a Lexus and a Mustang head-on at 80 km/h each between a building and a lamp post;</li>
+<li>on uneven ground: a Lexus up an 8% slope into a wall, a Mustang sliding over a crest, and two cars head-on on a 6% slope.</li>
+</ul>
+<p><strong>At this lattice size the GPU is slower.</strong> The cars have about 1,000 nodes and 10,000 springs, and every 0.1 ms step is a handful of small compute dispatches (the springs take one per car), plus a read-back every recorded frame. The GPU pays off on finer lattices. Same check, the lab sedan's lattice refined, first 150 ms after contact:</p>
 <div class="table-wrap"><table><thead><tr><th>Lattice</th><th>Nodes</th><th>Springs</th><th>CPU</th><th>GPU</th><th>GPU speed-up</th></tr></thead><tbody>
-<tr><td>As used (1×)</td><td>672</td><td>6,506</td><td>0.25 s</td><td>0.65 s</td><td>0.4×</td></tr>
-<tr><td>2× finer</td><td>4,230</td><td>46,905</td><td>1.6 s</td><td>0.9 s</td><td>1.8×</td></tr>
-<tr><td>3× finer</td><td>13,002</td><td>151,419</td><td>5.2 s</td><td>1.5 s</td><td>3.5×</td></tr>
+<tr><td>As used (1×)</td><td>672</td><td>6,506</td><td>0.15 s</td><td>0.63 s</td><td>0.2×</td></tr>
+<tr><td>2× finer</td><td>4,230</td><td>46,905</td><td>1.1 s</td><td>1.1 s</td><td>1.0×</td></tr>
+<tr><td>3× finer</td><td>13,002</td><td>151,419</td><td>3.7 s</td><td>1.8 s</td><td>2.0×</td></tr>
 </tbody></table></div>
-<p>The crush agrees within 2 mm at every resolution.</p>
+<p>The crush agrees within 3 mm at every resolution.</p>
 <h2 id="occupant-and-injury-models" data-no="Chapter 02">Occupant and injury models</h2>
 <p>The dummies are <strong>driven by the crash</strong>, like a sled test. The vehicle simulation produces the cabin's motion, and the dummy reacts to it inside the cabin frame. The frontal dummy also feels the cabin <strong>deforming around it</strong>: the parts of the interior it can touch move with the crushed structure. Its own forces aren't fed back into the car; at 75 kg against a 1,500–2,000 kg car they would barely change it. So the dummy stays cheap enough to re-run instantly with other restraints on the same crash.</p>
 <h3 id="frontal-dummy-occupantjs">Frontal dummy (<code>occupant.js</code>)</h3>
@@ -255,6 +301,7 @@ x_a   −= w_a·Δλ·n,   x_b += w_b·Δλ·n            (n: unit vector from a
 <li><strong>sternum:</strong> on a compliant chest;</li>
 <li><strong>head:</strong> the top of the neck (occipital condyle) and the front and back of the skull;</li>
 <li><strong>legs:</strong> knees and ankles.</li>
+<li><strong>arms:</strong> an elbow and a hand hung from each shoulder. The hands hold the wheel until it takes more than 400 N each to keep them there, then the arms are thrown about by the crash and pushed aside by the airbag, wheel, dash, glass, door, seat and the dummy's own body. They follow the torso without pulling back on it, because the shoulders already carry their mass, so they don't change the injury measures.</li>
 </ul>
 <p>Distance constraints keep each segment rigid. The joints are springs with damping and end stops: the lumbar spine at the sacrum, the hips, the knees, and the lower and upper neck. Torques act on each segment through its inertia (<em>α = I⁻¹τ</em>), so they turn it without pushing it.</p></li>
 <li><strong>Three-point belt, in 3D.</strong> The shoulder belt runs from the D-ring on the B-pillar over the collarbone (between the neck and the outboard shoulder) and the sternum to the buckle beside the inboard hip. So the torso can twist out of it, as real ones do. The lap belt runs across the front of the pelvis. A <strong>pretensioner</strong> takes out up to 8 cm of slack in the first milliseconds, and a <strong>force limiter</strong> caps the webbing tension at 4.5 kN.</li>
@@ -263,13 +310,13 @@ x_a   −= w_a·Δλ·n,   x_b += w_b·Δλ·n            (n: unit vector from a
 <li><strong>Contacts:</strong>
 <ul>
 <li>the steering wheel's rim and hub, with a collapsing column;</li>
-<li>the windshield (it cracks where the head hits) and the roof, placed per car from its glass and roof lines;</li>
+<li>the windshield (it cracks where the head hits) and the roof, for the head, shoulders and chest, placed per car from its glass and roof lines;</li>
 <li>the A-pillar, the door beside the pelvis, chest and shoulder, and the side window beside the head;</li>
 <li>the knee bolster (its padding crushes), the floor and the toe pan (with friction), and the centre console;</li>
 <li>chin to chest.</li>
 </ul></li>
 <li><strong>The cabin deforming around it.</strong> <code>physics.js cabinInput()</code> embeds interior points in the lattice: the wheel hub and a point down the column, the knee bolster, the toe pan, the windshield's edges, the roof, the A-pillar's foot and top, and the door at chest and window height. It reports where they are at every recorded frame, in the cabin frame the crash pulse is measured in. The contact surfaces move with them, so a column driven back carries the wheel and airbag (drawn moving too), and a toe pan pushed in pushes the feet. In the 25% small-overlap test the toe pan comes back about 10 cm, and the driver's left foot ends up about 10 cm further back than with a fixed cabin.</li>
-<li><p><strong>Injury criteria.</strong> Channels are filtered per SAE J211 (CFC 1000 head, CFC 180 chest, CFC 600 neck and femur) and scored against FMVSS 208-style limits. The upper neck's axial force comes from Newton's law on the head; its flexion moment, for Nij, is the upper neck joint's torque at the occipital condyle. The formulas are in <a href="#injury-criteria">Equations and sources</a>.</p>
+<li><p><strong>Injury criteria.</strong> Channels are filtered per SAE J211 (CFC 1000 head, CFC 180 chest, CFC 600 neck, femur and tibia) and scored against FMVSS 208-style limits, and UN R94's for the tibia. The upper neck's axial force comes from Newton's law on the head; its flexion moment, for Nij, is the upper neck joint's torque at the occipital condyle. The formulas are in <a href="#injury-criteria">Equations and sources</a>.</p>
 <div class="table-wrap"><table><thead><tr><th>Criterion</th><th>Limit</th></tr></thead><tbody>
 <tr><td>HIC15 (head injury criterion, 15 ms window)</td><td>700</td></tr>
 <tr><td>Chest acceleration, 3 ms clip</td><td>60 g</td></tr>
@@ -278,7 +325,12 @@ x_a   −= w_a·Δλ·n,   x_b += w_b·Δλ·n            (n: unit vector from a
 <tr><td>Nij (neck injury criterion: axial force and flexion/extension moment)</td><td>1.0</td></tr>
 <tr><td>Neck tension / compression</td><td>4.17 / 4.0 kN</td></tr>
 <tr><td>Femur axial force</td><td>10 kN</td></tr>
+<tr><td>Tibia index (bending and compression, at the top and bottom of each shin)</td><td>1.3</td></tr>
+<tr><td>Tibia compression</td><td>8 kN</td></tr>
 </tbody></table></div></li>
+</ul>
+<ul>
+<li><strong>Lower legs.</strong> The shin's bending moment is the knee joint's torque at the top and the ankle's at the bottom. While a foot presses on the toe pan its sole lies flat on it, so the shin's angle to the pan bends the ankle, up to a stop at 35°. The ankle can't pass on more than the pan's force on the ball of the foot provides.</li>
 </ul>
 <h3 id="side-impact-dummy">Side-impact dummy</h3>
 <ul>
@@ -374,7 +426,7 @@ x_a   −= w_a·Δλ·n,   x_b += w_b·Δλ·n            (n: unit vector from a
     R4["Contacts: ground, tyres, barrier face&lt;br/&gt;(forces summed like a load-cell wall)"]
     R5["Coulomb friction → friction heat"]
     R6["Velocities v = (x − x*) / Δt"]
-    R7["Every 5th substep: damage checks&lt;br/&gt;part off at mean plastic strain of its mounts&lt;br/&gt;wheel off at 30% or 45 cm back · tyre burst at the rim"]
+    R7["Every 5th substep: damage checks&lt;br/&gt;part loose at mean plastic strain of its mounts&lt;br/&gt;hoods, doors and lids swing on their hinges&lt;br/&gt;wheel off at 30% or 45 cm back · tyre burst at the rim"]
     R1 --&gt; R2 --&gt; R3 --&gt; R4 --&gt; R5 --&gt; R6 --&gt; R7
     R7 -- "Δt = 0.1 ms to T0 + 0.3 s, then 0.5 ms" --&gt; R1
   end
@@ -1040,7 +1092,7 @@ x_a   −= w_a·Δλ·n,   x_b += w_b·Δλ·n            (n: unit vector from a
   classDef mid fill:#fef3c7,stroke:#d97706,color:#0f172a
   classDef good fill:#dcfce7,stroke:#16a34a,color:#0f172a
   P["Crash pulse:&lt;br/&gt;the cabin stops in about 63 ms"]
-  P --&gt; U["Unbelted: the body keeps going at 35 mph&lt;br/&gt;until the wheel, windshield and dash stop it&lt;br/&gt;HIC15 about 4,250"]
+  P --&gt; U["Unbelted: the body keeps going at 35 mph&lt;br/&gt;until the wheel, windshield and dash stop it&lt;br/&gt;HIC15 about 2,300"]
   P --&gt; B["Plain belt: stops the torso, but with slack&lt;br/&gt;and no force limit, loading the chest hard&lt;br/&gt;HIC15 about 1,500"]
   P --&gt; F["Full system: pretensioner removes slack,&lt;br/&gt;limiter caps the belt at 4.5 kN, airbag catches head and chest&lt;br/&gt;HIC15 about 560"]
   class U bad
@@ -1195,7 +1247,8 @@ x_a   −= w_a·Δλ·n,   x_b += w_b·Δλ·n            (n: unit vector from a
 <li><strong>Burst tyres</strong> flatten against the ground in the vertex shader.</li>
 <li><strong>The curtain airbag</strong> is shaped from the car's driver-side window panes: a quilted cushion with sewn chambers that unrolls from the roof rail just inside the glass. Its points ride on the lattice, so the crushed door pushes it in.</li>
 <li><strong>Fire and steam</strong> are camera-facing instanced sprites: flames (additive), sooty smoke, embers and steam, plus a flickering point light. Each particle's state is a pure function of its index and the time since the crash, so the fire looks the same on every replay.</li>
-<li><strong>Bloom.</strong> Flames, embers and hot sparks glow. Their glow twins (a separate render layer) are drawn into a half-size buffer over the solid scene drawn in black, so the car and barrier hide what's behind them. The imported cars' black copy is skinned like the body, so the crushed engine bay doesn't hide its own fire behind the undeformed shape. The buffer is blurred down a chain of smaller buffers and back up, then added onto the frame. Everything else keeps its look, and the pass runs only while something glows. Sparks cool as they fly, so their glow fades faster than their colour.</li>
+<li><strong>The finishing pass</strong> (<code>js/post.js</code>, all three apps). Corners and gaps are darkened (ambient occlusion), wet streets mirror what is on screen, speed blurs the picture, and a light grade and vignette finish it.</li>
+<li><strong>Bloom</strong> (part of that pass). Flames, embers and hot sparks glow. Bright pixels and a separate glow layer, hidden by the scene's own depth, are blurred down a chain of smaller buffers and back up, then added onto the frame. On a phone the simulator runs it only while something glows, and the games leave it out. Sparks cool as they fly, so their glow fades faster than their colour.</li>
 <li><p><strong>Sound</strong> is synthesised live with Web Audio:</p>
 <ul>
 <li>structural crunch, metal clank and tearing, glass, windshield crackle, a tyre blowout (bang, casing thump, rubber flap, escaping air), airbag, the AEB chime, fire roar and crackle, steam hiss;</li>
@@ -1250,8 +1303,20 @@ x_a   −= w_a·Δλ·n,   x_b += w_b·Δλ·n            (n: unit vector from a
 <p>A 5 mm shell element gives about 1 µs, so a 100 ms crash needs about 10⁵ steps. The lattice's position-level solve is stable at much larger steps. Here the 0.1 ms step is set by the injury filters (below), not by stability.</p>
 <p><strong>Plastic flow.</strong> After the correction, the spring's elastic extension is <em>e</em> = |<em>x_b</em> − <em>x_a</em>| − <em>L₀</em>, and its yield extension is <em>e_y</em> = <em>ε_y L</em>_orig. If |<em>e</em>| &gt; <em>e_y</em>, the rest length moves by the excess and the steel stays bent <span class="cite">[<a href="sources.html#ref-8">8</a>]</span>:</p>
 <div class="math" data-tex="L_0 \leftarrow \mathrm{clamp}\!\Big(L_0 + \mathrm{sign}(e)\,\big(\lvert e \rvert - e_y\big),\; 0.25\,L_\text{orig},\; 1.8\,L_\text{orig}\Big)">L_0 \leftarrow \mathrm{clamp}\!\Big(L_0 + \mathrm{sign}(e)\,\big(\lvert e \rvert - e_y\big),\; 0.25\,L_\text{orig},\; 1.8\,L_\text{orig}\Big)</div>
-<p>The plastic work is the yield force times the flow, and the plastic strain accumulates per spring:</p>
-<div class="math" data-tex="\Delta W_p = k\,e_y\,\lvert \Delta L_0 \rvert, \qquad \varepsilon_p \mathrel{+}= \frac{\lvert \Delta L_0 \rvert}{L_\text{orig}}">\Delta W_p = k\,e_y\,\lvert \Delta L_0 \rvert, \qquad \varepsilon_p \mathrel{+}= \frac{\lvert \Delta L_0 \rvert}{L_\text{orig}}</div>
+<p>The plastic work is the stretch energy the flow takes out of the spring (the yield force times the flow, plus the part above yield), and the plastic strain accumulates per spring:</p>
+<div class="math" data-tex="\Delta W_p = k\,\big(\lvert e \rvert - \tfrac12\lvert \Delta L_0 \rvert\big)\,\lvert \Delta L_0 \rvert, \qquad \varepsilon_p \mathrel{+}= \frac{\lvert \Delta L_0 \rvert}{L_\text{orig}}">\Delta W_p = k\,\big(\lvert e \rvert - \tfrac12\lvert \Delta L_0 \rvert\big)\,\lvert \Delta L_0 \rvert, \qquad \varepsilon_p \mathrel{+}= \frac{\lvert \Delta L_0 \rvert}{L_\text{orig}}</div>
+<h4 id="whats-in-contact-damping--solver">What's in "contact, damping &amp; solver"</h4>
+<p>At 56 km/h into the rigid barrier, 30.5% of the Lexus's impact energy ends up in that channel. An instrumented copy of the solver followed every correction of every step to see where it goes. With Δ<strong>x</strong> a stage's correction to a node, its work splits exactly into force times movement and a loss of ½<em>m</em>(Δ<strong>x</strong>/Δ<em>t</em>)·Δ<strong>v</strong> from stopping the node within one step:</p>
+<div class="table-wrap"><table><thead><tr><th>Where the energy goes</th><th>Share of the impact energy</th></tr></thead><tbody>
+<tr><td>The springs' damping, while the spring is yielding</td><td>11.2%</td></tr>
+<tr><td>The springs' damping, otherwise</td><td>3.4%</td></tr>
+<tr><td>Nodes stopped dead by the barrier and the ground</td><td>7.8%</td></tr>
+<tr><td>The solver's single pass per step (a later correction moves a spring already solved)</td><td>4.4%</td></tr>
+<tr><td>The wheels' spin, which stops with the car</td><td>1.6%</td></tr>
+<tr><td>The time step itself (implicit integration)</td><td>1.5%</td></tr>
+<tr><td>Friction the heat books don't count</td><td>about 0.6%</td></tr>
+</tbody></table></div>
+<p>The biggest part is a force that resists crushing while the metal yields, much as real steel's strength rises with the rate of strain <span class="cite">[<a href="sources.html#ref-18">18</a>]</span>. It is heat from bending metal, booked as damping. The share grows with speed (Lexus: 21% at 40 km/h, 40% at 100 km/h) because the damping and the stopped nodes do. The same measurement found plastic work that wasn't booked, 3.4% of the impact energy: the part of a spring's stretch above its yield point. It is now. Less damping would move more of the share into plastic work, but it would also change every crash's crush and pulse, so the damping stays as it is.</p>
 <h3 id="contacts-friction-and-rigid-bodies">Contacts, friction and rigid bodies</h3>
 <p>A node that penetrates the ground or the barrier by <em>d</em> is moved back onto the surface. The barrier's load cell sums the forces those corrections imply:</p>
 <div class="math" data-tex="F_\text{barrier} = \sum_i \frac{m_i\,d_i}{\Delta t^2}">F_\text{barrier} = \sum_i \frac{m_i\,d_i}{\Delta t^2}</div>
@@ -1324,7 +1389,7 @@ b_2 = \frac{-1 + \sqrt2\,\omega_a - \omega_a^2}{1 + \sqrt2\,\omega_a + \omega_a^
 <li><strong>Classes:</strong>
 <ul>
 <li>CFC 1000: head and pelvis acceleration;</li>
-<li>CFC 600: neck loads and femur force;</li>
+<li>CFC 600: neck loads, femur force, and the tibia's force and moments;</li>
 <li>CFC 180: chest acceleration and chest deflection;</li>
 <li>CFC 60: the vehicle crash pulse.</li>
 </ul></li>
@@ -1351,6 +1416,8 @@ M_\text{int} = 310\ \text{N·m (flexion)},\ 135\ \text{N·m (extension)}</div>
 <div class="math" data-tex="\text{VC} = \max_t \left[ 1.3\,\frac{D(t)}{0.229\ \text{m}}\,\frac{dD}{dt} \right], \qquad
 \left.\frac{dD}{dt}\right|_i = \frac{8\,(D_{i+1} - D_{i-1}) - (D_{i+2} - D_{i-2})}{12\,\Delta t}">\text{VC} = \max_t \left[ 1.3\,\frac{D(t)}{0.229\ \text{m}}\,\frac{dD}{dt} \right], \qquad
 \left.\frac{dD}{dt}\right|_i = \frac{8\,(D_{i+1} - D_{i-1}) - (D_{i+2} - D_{i-2})}{12\,\Delta t}</div>
+<p><strong>Tibia index</strong> <span class="cite">[<a href="sources.html#ref-79">79</a>, <a href="sources.html#ref-37">37</a>]</span>. Bending and compression, each as a share of the critical value for a 50th-percentile male dummy, at the worse end of each shin. UN R94 limits it to 1.3, and the compression to 8 kN:</p>
+<div class="math" data-tex="\text{TI} = \frac{\lvert M \rvert}{225\ \text{N·m}} + \frac{F_z}{35.9\ \text{kN}}">\text{TI} = \frac{\lvert M \rvert}{225\ \text{N·m}} + \frac{F_z}{35.9\ \text{kN}}</div>
 <p><strong>Other frontal limits</strong> <span class="cite">[<a href="sources.html#ref-28">28</a>, <a href="sources.html#ref-32">32</a>]</span>:</p>
 <ul>
 <li>chest deflection 63 mm;</li>
@@ -1426,15 +1493,16 @@ M_\text{int} = 310\ \text{N·m (flexion)},\ 135\ \text{N·m (extension)}</div>
 <div class="table-wrap"><table><thead><tr><th>Method</th><th>What it would add</th><th>What it would take</th></tr></thead><tbody>
 <tr><td>Stable neo-Hookean tetrahedra in XPBD <span class="cite">[<a href="sources.html#ref-68">68</a>]</span></td><td>A continuum material that keeps its volume, instead of springs</td><td>Tetrahedral meshes of the cars, and retuning every zone</td></tr>
 <tr><td>Anisotropic shell plasticity <span class="cite">[<a href="sources.html#ref-69">69</a>]</span> and ductile fracture <span class="cite">[<a href="sources.html#ref-18">18</a>, <a href="sources.html#ref-19">19</a>]</span>, with edge splitting</td><td>Panels that tear along lines instead of coming off whole</td><td>A shell mesh per panel and stresses through its thickness</td></tr>
-<tr><td>GJK distance and contact <span class="cite">[<a href="sources.html#ref-70">70</a>]</span></td><td>Debris colliding with the car (a current limitation)</td><td>Convex hulls for the parts and the body</td></tr>
+<tr><td>GJK distance and contact <span class="cite">[<a href="sources.html#ref-70">70</a>]</span></td><td>Debris colliding with debris, and closer contact with the car than its box outline</td><td>Convex hulls for the parts and the body</td></tr>
 <tr><td>Position-based fluids <span class="cite">[<a href="sources.html#ref-71">71</a>]</span>, smoke on a grid <span class="cite">[<a href="sources.html#ref-72">72</a>]</span>, screen-space fluid rendering <span class="cite">[<a href="sources.html#ref-73">73</a>]</span></td><td>Coolant and oil spills, volumetric smoke and fire</td><td>A fluid solver and a volume renderer</td></tr>
 <tr><td>Magic Formula tyres <span class="cite">[<a href="sources.html#ref-55">55</a>]</span></td><td>Tyre forces from slip during the approach and spins</td><td>Slip states per wheel. During the ~100 ms impact, Coulomb friction dominates</td></tr>
 <tr><td>Modal, thin-shell and crumpling sound <span class="cite">[<a href="sources.html#ref-58">58</a>, <a href="sources.html#ref-59">59</a>, <a href="sources.html#ref-60">60</a>, <a href="sources.html#ref-61">61</a>, <a href="sources.html#ref-62">62</a>]</span></td><td>Sounds computed from the structure's vibration</td><td>Precomputed modes of each part</td></tr>
 <tr><td>Learned surrogates <span class="cite">[<a href="sources.html#ref-74">74</a>, <a href="sources.html#ref-75">75</a>, <a href="sources.html#ref-76">76</a>]</span></td><td>Fast prediction of detailed FE deformation</td><td>Finite-element crash data to train on. They predict rather than explain</td></tr>
 </tbody></table></div>
 <h2 id="verification" data-no="Chapter 07">Verification</h2>
-<pre><code>node tools/headless-check.js            all scenarios (about two minutes)
-node tools/headless-check.js lexus      a subset, by name fragment (rigid56, lab-, fire, ...)</code></pre>
+<pre><code>node tools/headless-check.js            all scenarios (about a minute on 12 cores)
+node tools/headless-check.js stands     a quick subset (about 10 seconds), by name fragment (rigid56, lexus, lab-, fire, ...)</code></pre>
+<p>The scenarios are shared out over half the processor's threads, twelve processes at most (<code>--jobs N</code> for another number). With <code>--jobs 1</code> it is one process and takes about five minutes.</p>
 <p>The check runs the real modules in Node.</p>
 <p><strong>Scenarios:</strong></p>
 <ul>
@@ -1448,6 +1516,8 @@ node tools/headless-check.js lexus      a subset, by name fragment (rigid56, lab
 <li>a part coming off changes total momentum or energy;</li>
 <li>anything comes off at 30 km/h, or at 56 km/h in Realistic mode;</li>
 <li>nothing comes off, or no front tyre bursts, at 150 km/h;</li>
+<li>at 150 km/h Dramatic, a loose part is more than 25 cm inside the car's body 0.35 s after it came off or later, or more than 5 cm at the end, or a brick gets in (every sample point is looked up in every cell of the deformed lattice);</li>
+<li>at 100 km/h Dramatic, the hood doesn't open at least 45° about its rear edge before it breaks away;</li>
 <li>fewer than 3 parts come off, or no window breaks, in Dramatic mode at 100 km/h;</li>
 <li>a parked car moves or sheds parts; a coasting car slows by more than 5%;</li>
 <li>a free wheel loses spin, or a dropped wheel doesn't end up rolling;</li>
@@ -1461,6 +1531,8 @@ node tools/headless-check.js lexus      a subset, by name fragment (rigid56, lab
 <li><strong>Side impact:</strong> the mild-steel B-pillar intrudes more than 15 cm and the hot-stamped one less, and the curtain airbag lowers HIC in the pole test.</li>
 <li><strong>Whiplash:</strong> a well-placed head restraint passes both criteria, a 10 cm backset doesn't, and T1 acceleration rises with speed.</li>
 <li><strong>Restraints:</strong> HIC falls from unbelted to plain belt to full restraints.</li>
+<li><strong>Neck:</strong> in all eleven cars at 40 and 90 km/h, head on and at 30°, with every mix of belt and airbag, the neck never pulls on the head with more than 20 kN. That bound catches numerical faults; it is not a load a neck survives.</li>
+<li><strong>Steering wheel:</strong> an unrestrained head that drops in behind the wheel isn't thrown back through it (under 200 g change per step).</li>
 <li><strong>Pedestrian:</strong> emergency braking avoids an adult at 25 mph and cuts a 37 mph impact by more than 40%, and the foam bumper lowers the leg's acceleration.</li>
 <li><strong>Fire:</strong> a 56 km/h Lexus barrier test vents steam but doesn't catch fire; a 100 km/h one does.</li>
 </ul>
@@ -1471,14 +1543,16 @@ node tools/headless-check.js lexus      a subset, by name fragment (rigid56, lab
 <tr><td>Ford Mustang GT500</td><td>about 670 mm (long front overhang)</td><td>36 g</td><td>about 310</td></tr>
 </tbody></table></div>
 <p>The occupant runs in the check use the cabin's intrusion, as the app does.</p>
-<pre><code>node tools/gpu-check.js                 the GPU solver against the CPU (headless Chrome with WebGPU)</code></pre>
-<p>This runs the crashes in <a href="#9-the-gpu-solver-optional">the tables above</a> with both solvers. It fails if a GPU run errors or falls back to the CPU. It also fails if a result differs beyond its tolerance: for the barrier crashes, 6% on crush, 12% on peak deceleration, 3% on Δv and 8% on plastic energy; the labs have their own. It then times both solvers on the refined lattices. <code>node tools/gpu-check.js honeycomb</code> runs only the scenarios whose name contains that word.</p>
-<p>The CPU solver is unchanged by the GPU option. With the GPU option off, eight crashes (the lab sedan, Lexus and Mustang, rigid barrier and brick wall, two angles) produce bit-identical frames, pulses, energies, debris and events to the version before it was added.</p>
+<pre><code>node tools/gpu-check.js                 the GPU solver against the CPU (headless Chrome with WebGPU)
+node tools/validate-check.js            the 56 km/h barrier crash against real crash tests (about 15 seconds)</code></pre>
+<p><code>validate-check.js</code> fails if a comparison that agrees with the tests starts to miss, or if a known miss changes. <a href="docs/validation.md">docs/validation.md</a> has the method and the results.</p>
+<p>This runs the crashes in <a href="#9-the-gpu-solver-optional">the tables above</a> with both solvers. It fails if a GPU run errors or falls back to the CPU. It also fails if a result differs beyond its tolerance: for the barrier crashes, 6% on crush, 12% on peak deceleration, 3% on Δv and 8% on plastic energy; the labs and the brick wall have their own. A lab or game crash on the GPU may gain at most 2% of its starting energy. It fails too if other parts come loose on the GPU than on the CPU in the first 0.3 s, or, at 150 km/h, more than 10 ms apart. It then times both solvers on the refined lattices. <code>node tools/gpu-check.js honeycomb</code> runs only the scenarios whose name contains that word.</p>
+<p>The CPU solver is unchanged by the GPU option. When the option was added, eight crashes on the CPU (the lab sedan, Lexus and Mustang, rigid barrier and brick wall, two angles) produced bit-identical frames, pulses, energies, debris and events to the version before it.</p>
 <h2 id="design-decisions" data-no="Chapter 08">Design decisions</h2>
 <ul>
 <li><strong>Not real time during the impact.</strong> 60 FPS applies to the approach and playback. The impact is integrated at 0.1 ms, because 30–120 Hz can't resolve a ~100 ms crash pulse or give a valid HIC. A 2 s barrier crash takes about 1–2 s to compute, so the GPU or threads wouldn't make the wait noticeably shorter at this lattice size.</li>
 <li><strong>0.1 ms, not 1 ms.</strong> The SAE J211 filters pre-warp with tan(2π·2.0775·CFC·Δt/2). That only works while the argument stays below π/2, which needs Δt under about 0.24 ms for the head channel (CFC 1000) and 0.4 ms for the neck (CFC 600). At 1 ms the stiff lattice also gains energy.</li>
-<li><strong>Plain JavaScript physics, with an optional GPU solver.</strong> The CPU solver is single-threaded, time-sliced on the main thread, and in 64-bit floats, so runs are bit-for-bit repeatable and the page works from a plain file. There is no WebAssembly or SharedArrayBuffer:
+<li><strong>Plain JavaScript physics, with an optional GPU solver.</strong> The CPU solver is single-threaded, in one Web Worker (or on the main thread, time-sliced), and in 64-bit floats, so runs are bit-for-bit repeatable and the page works from a plain file. There is no WebAssembly or SharedArrayBuffer:
 <ul>
 <li>shared memory needs cross-origin isolation headers, which a file opened from disk can't have;</li>
 <li>threads would make the summation order, and so the results, vary from run to run.</li>
@@ -1502,7 +1576,7 @@ node tools/headless-check.js lexus      a subset, by name fragment (rigid56, lab
 </ul>
 <h2 id="limitations" data-no="Chapter 09">Limitations</h2>
 <ul>
-<li><strong>Not validated against physical crash tests.</strong> Numbers show trends between settings; they don't predict real injuries.</li>
+<li><strong>Not validated.</strong> Numbers show trends between settings; they don't predict real injuries. Only one crash has been compared with real tests (56 km/h, full width, rigid barrier; Lexus, Mustang and Crown Victoria): 10 of 24 comparisons fall within the scatter of real tests and 14 don't. The front is too stiff at first touch, and the pulse swings more than a real one. See <a href="docs/validation.md">docs/validation.md</a>.</li>
 <li><strong>Break limits are judgement calls</strong>, tuned to plausible outcomes:
 <ul>
 <li>30–56 km/h: lamps break, no panels or wheels come off;</li>
@@ -1511,9 +1585,9 @@ node tools/headless-check.js lexus      a subset, by name fragment (rigid56, lab
 </ul></li>
 <li><strong>Lab settings are judgement calls too.</strong> Steel strengths, honeycomb and trolley-face stiffness, padding, the curtain airbag, seat foam and sensor timings were tuned to give plausible numbers and the right trends. They aren't measured values.</li>
 <li><strong>The lattice is a box-section approximation of each body.</strong> Its contact surface doesn't follow rounded corners exactly.</li>
-<li><strong>The "contact, damping &amp; solver" energy share is large</strong>, roughly 20–45%. In a real crash, most of that would be plastic work.</li>
+<li><strong>The "contact, damping &amp; solver" energy share is large</strong>, roughly 20–40%. In a real crash, most of that would be plastic work. <a href="#whats-in-contact-damping--solver">About half of it is the springs' damping</a>, and most of that acts while the springs yield.</li>
 <li><strong>Two cars: energy split.</strong> Once the crushed fronts interlock, friction and the solver residual trade energy back and forth. Their total stays right, so the lab shows them together as heat.</li>
-<li><strong>Debris doesn't collide with the car</strong> after it comes off (it can pass through the body). Bricks don't collide with the interior.</li>
+<li><strong>Debris collides with a car's outline, not its exact shape.</strong> Bricks and loose parts stop at the windshield and roof as if the glass were still there. While the front is still crushing, a part that has just come off can be pressed into it. One jammed under the car can stay partly inside it for a while. Loose parts don't collide with each other.</li>
 <li><strong>Glass shards are visual only.</strong> They don't collide with the car, and on the rigid barrier they stop at its face.</li>
 <li><strong>Crumple folds and fire are visual.</strong>
 <ul>
@@ -1521,29 +1595,31 @@ node tools/headless-check.js lexus      a subset, by name fragment (rigid56, lab
 <li>Fire is a rule (engine driven 30 cm into the firewall), not a combustion model. It doesn't weigh how likely ignition is, how much fuel leaked, or fire spreading into the cabin.</li>
 <li>Real crash fires are much rarer than "every severe crash", so read it as "this crash could start a fire".</li>
 </ul></li>
-<li><strong>Hoods and doors don't swing on their hinges</strong> before they come off.</li>
+<li><strong>Swinging hoods, doors and lids are flat panels on a straight hinge line.</strong> While they swing they don't push back on the car or touch anything, and a hood stands up in one piece where a real one folds.</li>
 <li><strong>The imported interiors are removed.</strong> The app's own seat, wheel, airbag and dash are used, because the occupant model is built around them. The Lexus model has no engine, so a plain block stands in.</li>
 <li><strong>Lab-only structure.</strong> The overlap lab's weaker cabin corners and the side lab's door-ring steel and hollow cabin are used in those labs only. The barrier tests' cars keep their uniform safety cell.</li>
 <li><strong>Simplified dummies and braking.</strong>
 <ul>
-<li>The 3D frontal dummy is a particle model with tuned joint springs, not a validated Hybrid III. Its arms are drawn holding the wheel but aren't simulated, and the lower legs give no tibia index. With the force limiter working properly it scores harsher than the earlier 2D dummy did (HIC about 560 against 360 for the Lexus at 56 km/h). The 2D dummy's limiter let the belt reach about 8 kN.</li>
+<li>The 3D frontal dummy is a particle model with tuned joint springs, not a validated Hybrid III. Its arms follow its torso but don't pull on it. Its tibia index is probably on the low side: the shins don't bend under their own mass, and the toe pan moves back without tilting. With the force limiter working properly it scores harsher than the earlier 2D dummy did (HIC about 560 against 360 for the Lexus at 56 km/h). The 2D dummy's limiter let the belt reach about 8 kN.</li>
+<li>Without a belt or airbag, the 3D dummy's HIC can come out lower than with both (the SF90 at 40 and 56 km/h, the Civic and GT-R at 40): the steering wheel stops the chest and the head only skims the sloping windshield. So read HIC together with the chest and neck figures, which are nearly always worse unbelted. The dummy's neck is a rigid link that can't break, so in unbelted crashes at 80–90 km/h it carries up to 18 kN, several times what a real neck could.</li>
 <li>The side-impact dummy works in one plane and leaves out the legs; in the side-impact lab it moves the 3D dummy segment by segment.</li>
 <li>The whiplash seat is generic.</li>
 <li>The pedestrian is a single 2D chain, so the arms and far leg only follow it in the 3D view.</li>
 <li>Emergency braking is a rule-based model of one system, not a particular product.</li>
 </ul></li>
-<li><strong>The GPU solver doesn't cover everything.</strong> It covers every crash the labs set up, but not the brick wall. Parts don't come off and tyres don't burst, and friction heat isn't in its energy books. At today's lattice size it is slower than the CPU.</li>
+<li><strong>The GPU solver doesn't cover everything.</strong> A brick wall with several cars runs on the CPU. Loose parts push back on the car a batch late (1 ms during the pulse), and what breaks later than 0.3 s can differ from the CPU's run. At today's lattice size it is slower than the CPU.</li>
 <li><strong>Race.</strong>
 <ul>
-<li>The crash solver works on flat ground, so a crash on a hill is drawn at the ground's height where it happened. On a slope or a ramp the wreck can sit a little into or above the surface. The kerbs are only drawn, not raised.</li>
-<li>Props touch each other only as spheres, and they don't land on cars: a falling street light can pass through a roof.</li>
-<li>Only your crashes run the lattice solver. Rivals and traffic wreck as rigid bodies, because the solver runs slower than real time during an impact, which is also why the crash camera is in slow motion.</li>
+<li>A kerb jolts a car's body but doesn't change its path, and the crash solver leaves the kerbs out.</li>
+<li>A prop that lands on a car doesn't push it or dent it, and props pass through the wreck while the crash camera shows it.</li>
+<li>Rivals' own crashes bend one at a time, within 70 m of the camera, and only for show: the race moves the wreck as a rigid body, and the highlights show it undamaged. The solver runs slower than real time during an impact, so the metal folds over a few tenths of a second. Rivals farther off, and traffic hit by traffic, stay in one piece.</li>
 <li>Very hard head-on hits (about 150 km/h and up, square into a wall) can tip the car onto its nose. That is the solver's own behaviour, also seen in the simulator's rigid-barrier test.</li>
 <li>Opponent driving is a set of rules (speed profile, pure pursuit, lane choice), not a learned driver.</li>
 <li>The touch controls, the phone layout of the car select and the driver's-seat camera were tested with simulated touches in desktop Chrome at phone sizes, not on a real phone; how smoothly the city runs on a phone isn't measured.</li>
+<li>The automatic picture quality was tested by overloading the development machine's graphics card: with the city drawn at 8K it went from 48 ms a frame to 17.5 ms in four steps. It hasn't been measured on the target laptop or phone.</li>
 </ul></li>
 <li><strong>Saving a video</strong> needs WebCodecs. The first time, it loads mp4-muxer from the CDN.</li>
-<li><strong>Performance.</strong> The brick-wall computation takes several seconds on a laptop. The phone layout works but is cramped.</li>
+<li><strong>Performance.</strong> The brick-wall computation takes several seconds on a laptop, in the background. The phone layout works but is cramped.</li>
 </ul>
   </article>
 </div>

@@ -2,8 +2,8 @@
  * minute of the game cut to the 'race' song (tools/trailer-music.js), recorded from Race.html by
  * tools/record-video.js with tools/trailer-kit.js.
  *
- * Five takes, each a fresh race on the virtual clock, scripted through the game's opt-in director
- * hook (RaceGame.director) and filmed by several cameras at once:
+ * Five takes, each a fresh race in another car of the garage on the virtual clock, scripted through
+ * the game's opt-in director hook (RaceGame.director) and filmed by several cameras at once:
  *   start     the grid at dusk, the countdown, the launch and the pack through the first corners
  *   oncoming  down the start straight on the centre line at 160 km/h: oncoming near misses
  *   takedown  side by side with a rival at speed, then a slam: it spins out
@@ -18,8 +18,8 @@ const { F, DT, TOTAL } = K;
 
 // ---------------------------------------------------------------- the director (in the page)
 // Driving: 'ai' (the rivals' driver, optionally held to a lane, flat out with boost), 'line' (the
-// circuit at a fixed offset and speed), 'aim' (pure pursuit to a point). Cameras: specs evaluated
-// each frame, k = 0..1 through the capture window.
+// circuit at a fixed offset and speed), 'aim' (pure pursuit to a point), 'slam' (into the side of the
+// rival D.rival). Cameras: specs evaluated each frame, k = 0..1 through the capture window.
 function director() {
   const G = RaceGame, T = THREE, L = G.level, cam = G.R.camera;
   const V = (x, y, z) => new T.Vector3(x, y, z);
@@ -46,6 +46,10 @@ function director() {
       return { steer: pursuit(a.x, a.z, 1.6), throttle: err > 0 ? Math.min(1, 0.3 + err * 0.3) : 0, brake: err < -1 ? Math.min(1, -err * 0.2) : 0, boost: D.boost && err > 0 };
     }
     if (D.drive === 'aim') return { throttle: 1, boost: D.boost, steer: pursuit(D.target.x, D.target.z, D.gain || 2.2) };
+    if (D.drive === 'slam') {   // level with it, steering for a point just ahead of its middle
+      const o = D.rival.body.car, c = Math.cos(o.h), s = Math.sin(o.h), err = o.forward + (0.5 - (car.x - o.x) * c - (car.z - o.z) * s) * 2 - car.forward;
+      return { steer: pursuit(o.x + c * 2, o.z + s * 2, 3), throttle: err > 0 ? 1 : 0, brake: err < -3 ? 0.5 : 0, boost: err > 1 };
+    }
     return { brake: 1 };
   };
   D.place = (s, l, v, h) => { const p = L.poseAt(s, l); G.car.place(p.x, p.z, h === undefined ? p.h : h, v); G.prog.prevS = s; return p; };
@@ -125,7 +129,7 @@ async function go(t, cams) {
 }
 const TAKES = {
   start: {
-    query: 'director&car=mustang&touch=0',
+    query: 'director&car=gtr&touch=0&solver=cpu',
     async run(t) {
       const grid = await t.page(`RaceGame.level.start.s - 8`);
       const gridLow = { kind: 'street', s: grid + 22, l: 0.6, y: 0.75, ls: grid - 12, ll: 3.5, ly: 1.1, fov: 42 };
@@ -140,7 +144,7 @@ const TAKES = {
     },
   },
   oncoming: {
-    query: 'director&car=mustang&touch=0',
+    query: 'director&car=sf90&touch=0&solver=cpu',
     async run(t) {
       await go(t);
       await clearRivals(t, 255);
@@ -163,24 +167,25 @@ const TAKES = {
     },
   },
   takedown: {
-    query: 'director&car=mustang&traffic=0&touch=0',
+    query: 'director&car=supra&traffic=0&touch=0&solver=cpu',
     async run(t) {
       await go(t);
       await t.frames(60);
       const run = t.n;
-      await t.page(`(() => { const G = RaceGame, L = G.level, r = G.ai.rivals.find(r => r.key === 'lexus') || G.ai.rivals[0];
-        const s = 760, p = L.poseAt(s, 5.25); r.body.car.place(p.x, p.z, p.h, 30); r.lane = r.l = r.laneT = 5.25; r.prog.prevS = s;
+      await t.page(`(() => { const G = RaceGame, L = G.level, r = G.ai.rivals.find(r => r.key === 'civic') || G.ai.rivals[0];
+        const s = 262, p = L.poseAt(s, 5.25); r.body.car.place(p.x, p.z, p.h, 30); r.lane = r.l = r.laneT = 5.25; r.prog.prevS = s;
         __d.place(s - 1, 1.75, 30); __d.drive = 'ai'; __d.lane = 1.75; __d.boost = false; __d.rival = r; __d.td0 = G.takedowns; })()`);
       const cams = { sideL: { kind: 'side', a: [6, 2], side: -5.2, y: 1.0, fov: 50 }, heli: { kind: 'heli', back: 14, y: 9, ahead: 10, side: -3, fov: 50 }, front: C.frontWide,
         low: { kind: 'front', d: 9, side: 4.5, y: 0.6, fov: 46 } };
-      await t.frames(70, cams);
-      await t.page(`(() => { const r = __d.rival.body.car; __d.drive = 'aim'; __d.gain = 3; __d.target = { x: r.x + Math.cos(r.h) * 6, z: r.z + Math.sin(r.h) * 6 }; __d.boost = true; })()`);
-      await t.frames(140, cams, `if (__d.drive === 'aim') { const r = __d.rival.body.car; __d.target = { x: r.x + Math.cos(r.h) * 5, z: r.z + Math.sin(r.h) * 5 }; if (RaceGame.takedowns > __d.td0) { __d.drive = 'ai'; __d.lane = 1.75; } }`);
+      const hold = `if (!__d.rival.body.wrecked) { __d.rival.laneT = 5.25; __d.rival.laneTimer = 1; }`;   // the rival keeps to its lane
+      await t.frames(60, cams, hold);
+      await t.page(`__d.drive = 'slam'`);
+      await t.frames(180, cams, `${hold} if (RaceGame.takedowns > __d.td0) { __d.drive = 'ai'; __d.lane = 1.75; }`);
       since(t, run);
     },
   },
   jump: {
-    query: 'director&car=mustang&traffic=0&touch=0',
+    query: 'director&car=trx&traffic=0&touch=0&solver=cpu',
     async run(t) {
       await go(t);
       // the first ramp: 160 m of straight before it, 240 m after
@@ -202,7 +207,7 @@ const TAKES = {
     },
   },
   headon: {
-    query: 'director&car=mustang&touch=0',
+    query: 'director&car=corvette&touch=0&solver=cpu',
     async run(t) {
       await go(t);
       await t.frames(100);
@@ -276,10 +281,10 @@ shot(F(7), 48, { src: src('start', 'sideL', 'air', 40), speed: true });
 shot(F(8), 48, { src: src('oncoming', 'front', 'nearmiss', -30), speed: true, wipe: true });
 shot(F(9), 48, { src: src('oncoming', 'sideR', 'nearmiss', 10), speed: true, lower: ['Near misses', 'Oncoming traffic fills your boost'] });
 shot(F(10), 48, { src: src('oncoming', 'heli', 'nearmiss', 50), speed: true });
-// the takedown
-shot(F(11), 48, { src: src('takedown', 'heli', 'takedown', -72), speed: true });
-shot(F(12), 48, { src: src('takedown', 'sideL', 'takedown', -24), hit: 'crash', hitAt: 24, hitV: 0.7, big: 'Takedown', bigKind: 'td', bigAt: 24 });
-shot(F(13), 48, { src: src('takedown', 'low', 'takedown', -6) });
+// the takedown (the slam comes 57 frames before the rival, spinning, is down)
+shot(F(11), 48, { src: src('takedown', 'heli', 'takedown', -120), speed: true });
+shot(F(12), 48, { src: src('takedown', 'sideL', 'takedown', -81), hit: 'crash', hitAt: 24, hitV: 0.7, big: 'Takedown', bigKind: 'td', bigAt: 24 });
+shot(F(13), 48, { src: src('takedown', 'low', 'takedown', -32) });
 shot(F(14), 48, { src: src('takedown', 'heli', 'takedown', 8), lower: ['Takedowns', 'Slam your rivals off the road'] });
 // the jump, in slow motion from the lip to the landing
 shot(F(15), 48, { src: src('jump', 'chase', 'air', -48), speed: true, wipe: true });
@@ -289,18 +294,18 @@ shot(F(18), 48, { src: src('jump', 'sideR', 'air', 80), slow: true });
 shot(F(19), 48, { src: src('jump', 'rampAhead', 'land', -36), slow: true, hit: 'go', hitAt: 36, hitV: 0.5 });
 // the head-on
 shot(F(20), 24, { src: src('headon', 'sideR', 'crash', -24), speed: true });
-shot(F(20, 2), 48, { src: src('headon', 'orbit', 'crash', 0), hit: 'crash', impact: true, lower: ['Head-on', 'The full crash solver, in slow motion'] });
+shot(F(20, 2), 48, { src: src('headon', 'orbit', 'crash', 1), hit: 'crash', impact: true, lower: ['Head-on', 'The full crash solver, in slow motion'] });
 shot(F(21, 2), 48, { src: src('headon', 'orbitHigh', 'crash', 40), impact: true });
-shot(F(22, 2), 72, { src: src('headon', 'orbit', 'crash', 50) });
+shot(F(22, 2), 72, { src: src('headon', 'orbit', 'crash', 46) });
 // breakdown
 shot(F(24), 96, { src: src('start', 'heli', 'go', 60), card: { tag: 'Solved as it happens', title: 'Every crash <em>computed</em>', over: true } });
 shot(F(26), 96, { src: src('oncoming', 'heli', 'nearmiss', -40), card: { tag: 'CPU or WebGPU', title: 'Real crash <em>physics</em>', over: true } });
 // last chorus: faster and faster
-[['start', 'gridHigh', 'go', 1, 'go'], ['headon', 'orbit', 'crash', 0, 'crash'], ['oncoming', 'front', 'nearmiss', -6, null], ['jump', 'rampLow', 'air', 0, 'go'],
-  ['takedown', 'sideL', 'takedown', -8, 'crash'], ['headon', 'orbitHigh', 'crash', 10, 'crash'], ['start', 'rampLow', 'air', -4, null], ['jump', 'sideR', 'air', 40, 'go']]
+[['start', 'gridHigh', 'go', 1, 'go'], ['headon', 'orbit', 'crash', 1, 'crash'], ['oncoming', 'front', 'nearmiss', -6, null], ['jump', 'rampLow', 'air', 0, 'go'],
+  ['takedown', 'sideL', 'takedown', -59, 'crash'], ['headon', 'orbitHigh', 'crash', 10, 'crash'], ['start', 'rampLow', 'air', -4, null], ['jump', 'sideR', 'air', 40, 'go']]
   .forEach(([take, cam, ref, off, hit], i) => shot(F(28 + i / 2), 24, { src: src(take, cam, ref, off), hit, hitV: 0.6 }));
 [['headon', 'orbit', 'crash', 16], ['oncoming', 'sideR', 'nearmiss', -4], ['jump', 'rampAhead', 'land', -6], ['takedown', 'low', 'takedown', 0],
-  ['start', 'heli', 'air', 0], ['headon', 'front', 'crash', -2], ['jump', 'under', 'air', 20], ['start', 'gridHigh', 'go', 30]]
+  ['start', 'heli', 'air', 0], ['headon', 'front', 'crash', -2], ['jump', 'under', 'air', 50], ['start', 'gridHigh', 'go', 30]]
   .forEach(([take, cam, ref, off], i) => shot(F(32, i), 12, { src: src(take, cam, ref, off), hit: 'crash', hitV: 0.4 }));
 // the end: title, line, call to action, over the pack
 shot(F(34), TOTAL - F(34), { src: src('start', 'heli', 'go', 100), dim: 0.62 });

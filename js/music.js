@@ -248,6 +248,8 @@ const Music = (() => {
     try { sessionStorage.setItem('music-left', JSON.stringify({ at: Date.now(), songs: resumeAt })); } catch (e) { /* not kept */ }
   }
   window.addEventListener('pagehide', save);
+  // back to a page the browser kept (the Back button): leaving had faded the music out
+  window.addEventListener('pageshow', (e) => { if (e.persisted && ctx) { const t = ctx.currentTime; out.gain.cancelScheduledValues(t); out.gain.setValueAtTime(enabled ? LEVEL : 0, t); } });
   // same-window links fade the music out before they go
   document.addEventListener('click', (e) => {
     const a = e.target.closest && e.target.closest('a[href]');

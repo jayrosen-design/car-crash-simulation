@@ -17,20 +17,28 @@
  * A level without a circuit (no poseAt) gives its streets as `surfaces` and its hills as a
  * `groundGrid` instead.
  *
- * Uses window.THREE (and the addons the page puts on window).
+ * At dusk and at night the streets are wet (look.wet): puddles darken and smooth the road, and the
+ * finishing pass (post.js: ambient occlusion, reflections, motion blur, bloom and the grade) mirrors the
+ * lights and the cars in them. The cars reflect the street itself: a panorama taken once at load.
+ *
+ * Uses window.THREE (and the addons the page puts on window) and Post (post.js).
  */
 const RaceRender = (() => {
   'use strict';
   const T = THREE;
   const UP = new T.Vector3(0, 1, 0), ZAXIS = new T.Vector3(0, 0, 1);
   const LOOK = { sky: 0xc8b9a6, fog: 0xbfb4a6, fogNear: 220, fogFar: 1700, hemiSky: 0xdfe7f2, hemiGround: 0x5a524a, hemi: 1.05, sun: 0xffe3c2, sunI: 2.6,
-    sunDir: [-0.55, 0.52, -0.65], exposure: 1.0, hdr: true, domeFrag: null, envFrag: null, windowGlow: '0.05', windowLit: '0.78' };
+    sunDir: [-0.55, 0.52, -0.65], exposure: 1.0, hdr: true, domeFrag: null, envFrag: null, windowGlow: '0.05', windowLit: '0.78',
+    clouds: { lit: [1, 0.98, 0.95], shade: [0.66, 0.70, 0.76], amount: 0.85 },
+    wet: 0, grade: { contrast: 0.12, saturation: 1.08, lights: [1.02, 1.0, 0.97], vignette: 0.16 } };
   // dusk (both games): a low orange sun, a violet-blue sky, warm haze, more windows lit. lampPools:
   // pools of light on the ground under the street lights; carLights: how much brighter the cars'
   // head and tail lights glow
   const DUSK = {
     sky: 0x2b2440, fog: 0x7d6273, fogNear: 90, fogFar: 1150, hemiSky: 0x8d8fd0, hemiGround: 0x3c2b28, hemi: 0.75,
-    sun: 0xff8a4a, sunI: 2.4, sunDir: [-0.93, 0.16, 0.33], exposure: 0.92, hdr: false, windowGlow: '0.3', windowLit: '0.7',
+    sun: 0xff8a4a, sunI: 2.4, sunDir: [-0.93, 0.16, 0.33], exposure: 0.92, hdr: false, windowGlow: '0.6', windowLit: '0.7',
+    clouds: { lit: [1.0, 0.5, 0.34], shade: [0.27, 0.17, 0.32], amount: 0.85 },
+    wet: 0.8, beams: 22, grade: { contrast: 0.16, saturation: 1.08, shadows: [0.96, 0.97, 1.06], lights: [1.04, 1.0, 0.95], vignette: 0.22 },
     domeFrag: 'uniform vec3 sunDir; varying vec3 vD; void main(){ float h = max(vD.y, 0.0); vec3 hor = vec3(1.0,0.52,0.30), mid = vec3(0.55,0.32,0.52), zen = vec3(0.10,0.11,0.26); vec3 c = mix(hor, mid, smoothstep(0.0, 0.16, h)); c = mix(c, zen, smoothstep(0.12, 0.7, h)); float s = max(dot(vD, sunDir), 0.0); c += vec3(1.0,0.62,0.30) * (pow(s, 600.0) * 5.0 + pow(s, 10.0) * 0.55); c = mix(c, vec3(0.42,0.30,0.36), smoothstep(0.0, -0.05, vD.y)); gl_FragColor = vec4(c, 1.0); }',
     envFrag: 'uniform vec3 sunDir; varying vec3 vD; void main(){ float h = vD.y; vec3 c = mix(vec3(0.20,0.15,0.16), vec3(0.85,0.50,0.38), smoothstep(-0.2, 0.02, h)); c = mix(c, vec3(0.22,0.22,0.42), smoothstep(0.05, 0.6, h)); float s = max(dot(normalize(vD), sunDir), 0.0); c += vec3(1.0,0.6,0.3) * (pow(s, 400.0) * 30.0 + pow(s, 8.0) * 0.5); gl_FragColor = vec4(c, 1.0); }',
   };
@@ -39,7 +47,9 @@ const RaceRender = (() => {
   // half the windows lit, the street lights doing the work
   const NIGHT = {
     sky: 0x070b18, fog: 0x161b2b, fogNear: 60, fogFar: 950, hemiSky: 0x3d4a78, hemiGround: 0x17161d, hemi: 0.62,
-    sun: 0x9db2ff, sunI: 0.75, sunDir: [0.35, 0.55, -0.75], exposure: 1.12, hdr: false, windowGlow: '0.42', windowLit: '0.6',
+    sun: 0x9db2ff, sunI: 0.75, sunDir: [0.35, 0.55, -0.75], exposure: 1.12, hdr: false, windowGlow: '0.8', windowLit: '0.6',
+    clouds: { lit: [0.17, 0.17, 0.23], shade: [0.045, 0.045, 0.08], amount: 0.8 },
+    wet: 1, beams: 40, grade: { contrast: 0.12, saturation: 1.1, shadows: [0.95, 0.98, 1.08], lights: [1.03, 1.0, 0.95], vignette: 0.22 },
     domeFrag: 'uniform vec3 sunDir; varying vec3 vD; float hash(vec3 p){ p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); } void main(){ float h = max(vD.y, 0.0); vec3 c = mix(vec3(0.10,0.12,0.22), vec3(0.01,0.015,0.05), smoothstep(0.0, 0.6, h)); c += vec3(0.30,0.18,0.10) * (1.0 - smoothstep(0.0, 0.14, h)) * 0.55; vec3 q = floor(vD * 420.0); c += vec3(0.9,0.92,1.0) * step(0.9975, hash(q)) * smoothstep(0.05, 0.3, h) * (0.4 + 0.6 * hash(q + 3.0)); float s = max(dot(vD, sunDir), 0.0); c += vec3(0.85,0.9,1.0) * (smoothstep(0.9993, 0.9996, s) * 1.6 + pow(s, 30.0) * 0.12); c = mix(c, vec3(0.05,0.05,0.08), smoothstep(0.0, -0.05, vD.y)); gl_FragColor = vec4(c, 1.0); }',
     envFrag: 'uniform vec3 sunDir; varying vec3 vD; void main(){ float h = vD.y; vec3 c = mix(vec3(0.05,0.05,0.07), vec3(0.34,0.24,0.18), smoothstep(-0.2, 0.02, h)); c = mix(c, vec3(0.04,0.06,0.14), smoothstep(0.05, 0.5, h)); float s = max(dot(normalize(vD), sunDir), 0.0); c += vec3(0.7,0.8,1.0) * pow(s, 200.0) * 4.0; gl_FragColor = vec4(c, 1.0); }',
   };
@@ -49,9 +59,13 @@ const RaceRender = (() => {
 
   function create(opts) {
     const { level, container } = opts;
-    const look = Object.assign({}, LOOK, opts.look);
+    const look = Object.assign({}, LOOK, opts.look), phone = opts.shadowSize < 2048;   // (the pages ask for less on touch screens)
+    if (phone) look.wet = 0;
+    look.rooms = !phone;
     const renderer = new T.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, opts.pixelRatio || 1.5));
+    let quality = { scale: 1, shadow: 1, glow: true, rich: true };   // (quality.js)
+    const pixelRatio = () => Math.min(window.devicePixelRatio || 1, opts.pixelRatio || 1.5) * quality.scale;
+    renderer.setPixelRatio(pixelRatio());
     renderer.setSize(container.clientWidth, container.clientHeight);
     renderer.toneMapping = T.ACESFilmicToneMapping;
     renderer.toneMappingExposure = look.exposure;
@@ -78,9 +92,13 @@ const RaceRender = (() => {
     sun.shadow.camera.layers.enable(1);
     scene.add(hemi, sun, sun.target);
 
+    // the player's headlights on the road, in the dark (made here, so no shader is rebuilt later)
+    const beam = look.beams && !phone ? new T.SpotLight(0xfff0d8, 0, 80, 0.5, 0.9, 1) : null;
+    if (beam) scene.add(beam, beam.target);
+
     // environment for reflections and ambient light: a photographed street (Poly Haven HDRI) when
     // media/race/assets.js is there, else a small sky-coloured scene with a bright sun patch
-    const env = (look.hdr && streetHDR(renderer)) || (() => {
+    let env = (look.hdr && streetHDR(renderer)) || (() => {
       const pm = new T.PMREMGenerator(renderer), room = new T.Scene();
       const sky = new T.Mesh(new T.SphereGeometry(50, 32, 16), new T.ShaderMaterial({ side: T.BackSide, depthWrite: false,
         uniforms: { sunDir: { value: SUN_DIR } },
@@ -95,10 +113,10 @@ const RaceRender = (() => {
 
     // sky dome (visible): the same gradient, with haze toward the horizon
     {
-      const dome = new T.Mesh(new T.SphereGeometry(2600, 32, 16), new T.ShaderMaterial({ side: T.BackSide, depthWrite: false, fog: false,
-        uniforms: { sunDir: { value: SUN_DIR } },
-        vertexShader: 'varying vec3 vD; void main(){ vD = normalize(position); vec4 p = modelViewMatrix * vec4(position, 1.0); gl_Position = projectionMatrix * p; }',
-        fragmentShader: look.domeFrag || 'uniform vec3 sunDir; varying vec3 vD; void main(){ float h = max(vD.y, 0.0); vec3 hor = vec3(0.80,0.74,0.66), zen = vec3(0.36,0.52,0.74); vec3 c = mix(hor, zen, pow(h, 0.55)); float s = max(dot(vD, sunDir), 0.0); c += vec3(1.0,0.82,0.55) * (pow(s, 900.0) * 6.0 + pow(s, 12.0) * 0.35); gl_FragColor = vec4(c, 1.0); }' }));
+      const frag = look.domeFrag || 'uniform vec3 sunDir; varying vec3 vD; void main(){ float h = max(vD.y, 0.0); vec3 hor = vec3(0.80,0.74,0.66), zen = vec3(0.36,0.52,0.74); vec3 c = mix(hor, zen, pow(h, 0.55)); float s = max(dot(vD, sunDir), 0.0); c += vec3(1.0,0.82,0.55) * (pow(s, 900.0) * 6.0 + pow(s, 12.0) * 0.35); gl_FragColor = vec4(c, 1.0); }';
+      const dome = new T.Mesh(new T.SphereGeometry(2600, 32, 16), new T.ShaderMaterial(Object.assign({ side: T.BackSide, depthWrite: false, fog: false,
+        vertexShader: 'varying vec3 vD; void main(){ vD = normalize(position); vec4 p = modelViewMatrix * vec4(position, 1.0); gl_Position = projectionMatrix * p; }' },
+      phone ? { fragmentShader: frag, uniforms: { sunDir: { value: SUN_DIR } } } : Post.cloudy(renderer, frag, Object.assign({ sunDir: SUN_DIR }, look.clouds)))));
       dome.renderOrder = -1;
       scene.add(dome);
       scene.userData.dome = dome;
@@ -108,8 +126,8 @@ const RaceRender = (() => {
     scene.add(city);
     buildGround(city, level);
     if (level.groundGrid) buildGroundGrid(city, level);
-    if (level.poseAt) buildStreet(city, level);
-    if (level.surfaces) buildSurfaces(city, level);
+    if (level.poseAt) buildStreet(city, level, look);
+    if (level.surfaces) buildSurfaces(city, level, look);
     buildBuildings(city, level, look);
     buildFurniture(city, level);
     if (level.start) buildStart(city, level);
@@ -128,7 +146,11 @@ const RaceRender = (() => {
     // ------------------------------------------------ cars
     const carMeshes = {};   // key -> instanced set
     async function prepareCars(keys, capacity) {
-      for (const key of keys) carMeshes[key] = await instancedCar(key, capacity, scene, look.carLights || 1);
+      for (const key of keys) {
+        const set = carMeshes[key] = await instancedCar(key, capacity, scene, look.carLights || 1, env), b = new T.Box3();
+        for (const im of set.body) { im.geometry.computeBoundingBox(); b.union(im.geometry.boundingBox); }
+        set.box = boxOf(b.min.x, b.max.x, b.max.y, b.max.z - b.min.z); set.track = [];
+      }
     }
     // draw car `i` of model `key` (pose, steer, wheel spins, pitch and roll, paint)
     const M = new T.Matrix4(), Mw = new T.Matrix4(), Mr = new T.Matrix4(), Q = new T.Quaternion(), Qs = new T.Quaternion(), E = new T.Euler(), S1 = new T.Vector3(1, 1, 1), P = new T.Vector3(), O = new T.Vector3(), C = new T.Color();
@@ -145,6 +167,9 @@ const RaceRender = (() => {
       else carMatrix(M, st.x, st.z, st.h, st.pitch, st.roll, st.lift);
       for (const im of set.body) im.setMatrixAt(i, M);
       if (st.paint !== undefined && set.paint) set.paint.setColorAt(i, C.setHex(st.paint));
+      const o = set.track[i] || (set.track[i] = { m: new T.Matrix4(), move: new T.Vector3(), box: set.box, on: false });
+      if (seen.indexOf(o) < 0) seen.push(o);
+      P.setFromMatrixPosition(o.m); o.m.copy(M); o.move.setFromMatrixPosition(M).sub(P); o.on = o.drawn = true;
       set.wheels.forEach((w, j) => {
         const steer = w.front ? (st.steer || 0) : 0, spin = st.spins ? st.spins[j] : 0;
         Q.setFromEuler(E.set(0, -steer, 0, 'XYZ')).multiply(Qs.setFromAxisAngle(ZAXIS, -spin));
@@ -163,6 +188,7 @@ const RaceRender = (() => {
         if (set.paint && set.paint.instanceColor) set.paint.instanceColor.needsUpdate = true;
         set.used = 0;
       }
+      for (const o of seen) { o.on = o.drawn; o.drawn = false; }
     }
 
     // the player's car: a CarModels instance (skinned to its lattice, can show crash damage). One per
@@ -176,6 +202,7 @@ const RaceRender = (() => {
         const lat = spec.rig ? null : CrashPhysics.buildCar(spec.massKg, 'standard', spec);
         const m = spec.rig ? await RigModels.create(key, spec, renderer) : await CarModels.create(key, spec, lat, renderer);
         m.lat = lat;
+        m.box = boxOf(spec.xMin === undefined ? -spec.length / 2 : spec.xMin, (spec.xMin === undefined ? -spec.length / 2 : spec.xMin) + spec.length, spec.height, spec.width);
         useEnv(m.group, env);
         m.group.visible = false;
         crashRoot.add(m.group);
@@ -213,6 +240,12 @@ const RaceRender = (() => {
     function drawPlayer(st, spinDelta) {
       if (!player) return;
       carMatrix(PM, st.x, st.z, st.h, st.pitch, st.roll, st.lift);
+      if (beam) {
+        // (from above the bonnet: from the lamps' own height it would graze the road too flatly to show)
+        beam.position.set(player.box[0] + player.box[3] - 1, 2.6, 0).applyMatrix4(PM); beam.target.position.set(player.box[0] + player.box[3] + 11, -0.4, 0).applyMatrix4(PM);
+        beam.target.updateMatrixWorld(); beam.intensity = look.beams;
+      }
+      mine.box = player.box; mine.move.setFromMatrixPosition(PM).sub(mine.was); mine.was.setFromMatrixPosition(PM); mine.m.copy(PM);
       player.setRigid(PM, st.steer || 0, spinDelta || 0, UP, ZAXIS, st);
     }
     // a hidden deformable copy of a model, for the other car in a crash (made at load, so a crash
@@ -232,6 +265,7 @@ const RaceRender = (() => {
     // strain of frame k, the cabin axes (o, forward, up) for the wheels
     const BF = new T.Vector3(), BU = new T.Vector3(), BL = new T.Vector3(), BM = new T.Matrix4(), BQ = new T.Quaternion();
     function deform(model, view, k, k2, s, t) {
+      if (beam && model === player) beam.intensity = 0;
       if (model.rig) { model.play(view, k, k2, s); return; }   // a rig's rigid crash
       const F = view.frames, ax = F.axes[k];
       BF.set(ax[3], ax[4], ax[5]).normalize(); BU.set(ax[6], ax[7], ax[8]).normalize(); BL.crossVectors(BF, BU).normalize();
@@ -254,7 +288,7 @@ const RaceRender = (() => {
       if (Math.abs(camera.fov - 52) > 0.01) { camera.fov = cam.fov = 52; camera.updateProjectionMatrix(); }
       sun.position.set(target.x, 0, target.z).addScaledVector(SUN_DIR, 200);
       sun.target.position.set(target.x, 0, target.z); sun.target.updateMatrixWorld();
-      cam.init = false;
+      cam.init = false; cam.driving = false;
       return a;
     }
     function insideBox(o, x, z, m) {
@@ -291,6 +325,7 @@ const RaceRender = (() => {
       }
       camera.position.copy(cam.pos);
       camera.lookAt(cam.look);
+      cam.driving = true; cam.boost = !!st.boost;
       const fovT = (cam.mode === 'cockpit' ? 56 : 60) + Math.min(16, sp * 0.18) + (st.boost ? 6 : 0);
       cam.fov += (fovT - cam.fov) * (1 - Math.exp(-dt * 3));
       if (Math.abs(camera.fov - cam.fov) > 0.01) { camera.fov = cam.fov; camera.updateProjectionMatrix(); }
@@ -307,68 +342,90 @@ const RaceRender = (() => {
       camera.aspect = w / h; camera.updateProjectionMatrix();
     }
     window.addEventListener('resize', resize);
-    // ------------------------------------------------ bloom (opts.bloom, or a page calls renderBloom)
-    // The simulator's selective bloom (scene.js renderBloom): what's on layer 3 (glowing sparks,
-    // lights, neon) is drawn over the scene drawn in black (the buildings and cars marked
-    // userData.occluder, and the deformable models on layer 1, hide what's behind them), blurred down
-    // and back up, and added onto the frame.
-    let bloom = null;
-    function buildBloom() {
-      const VS = 'varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }';
-      const mat = (fs, additive) => new T.ShaderMaterial({ vertexShader: VS, fragmentShader: fs, depthTest: false, depthWrite: false,
-        uniforms: { src: { value: null }, texel: { value: new T.Vector2() }, strength: { value: 1 } }, blending: additive ? T.AdditiveBlending : T.NoBlending, transparent: !!additive });
-      const DOWN = `uniform sampler2D src; uniform vec2 texel; varying vec2 vUv;
-        void main() { gl_FragColor = (4.0 * texture2D(src, vUv) + texture2D(src, vUv - texel) + texture2D(src, vUv + texel)
-          + texture2D(src, vUv + vec2(texel.x, -texel.y)) + texture2D(src, vUv - vec2(texel.x, -texel.y))) / 8.0; }`;
-      const UPS = `uniform sampler2D src; uniform vec2 texel; uniform float strength; varying vec2 vUv;
-        void main() { vec2 t = texel;
-          vec4 s = texture2D(src, vUv + vec2(-2.0 * t.x, 0.0)) + texture2D(src, vUv + vec2(2.0 * t.x, 0.0)) + texture2D(src, vUv + vec2(0.0, 2.0 * t.y)) + texture2D(src, vUv + vec2(0.0, -2.0 * t.y))
-            + 2.0 * (texture2D(src, vUv + vec2(-t.x, t.y)) + texture2D(src, vUv + t) + texture2D(src, vUv + vec2(t.x, -t.y)) + texture2D(src, vUv - t));
-          gl_FragColor = vec4(s.rgb / 12.0 * strength, 1.0); }`;
-      const quad = new T.Mesh(new T.PlaneGeometry(2, 2)); quad.frustumCulled = false;
-      return { quad, cam: new T.OrthographicCamera(-1, 1, 1, -1, 0, 1), down: mat(DOWN), up: mat(UPS, true), black: new T.MeshBasicMaterial({ color: 0x000000 }), glow: null, levels: [], w: 0, h: 0, swap: [] };
+    function setQuality(l) {
+      quality = l;
+      renderer.setPixelRatio(pixelRatio());
+      sun.shadow.mapSize.setScalar((opts.shadowSize || 2048) * l.shadow);
+      if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; }   // made again at the new size
     }
-    function pass(B, m, src, dst) {
-      m.uniforms.src.value = src.texture; m.uniforms.texel.value.set(1 / src.width, 1 / src.height);
-      B.quad.material = m; renderer.setRenderTarget(dst); renderer.render(B.quad, B.cam);
+    // ------------------------------------------------ drawing the frame, with the finishing pass
+    // (post.js) unless this is a touch screen or the picture's quality is too low
+    const post = Post.create(renderer, { grade: look.grade, wet: look.wet, wetMap: look.wet ? puddles() : null });
+    if (post && !phone) post.compile();
+    function render(bloom = !phone) {
+      if (!mirrored && photosReady()) mirrorStreet();
+      if (bloom && quality.glow && post) post.draw(scene, camera, { rich: quality.rich, motion: motionNow() });
+      else renderer.render(scene, camera);
     }
-    function renderBloom() {
-      const B = bloom || (bloom = buildBloom()), w = renderer.domElement.width, h = renderer.domElement.height;
-      const W = Math.max(8, Math.round(w / 2)), H = Math.max(8, Math.round(h / 2));
-      if (W !== B.w || H !== B.h) {
-        if (B.glow) { B.glow.dispose(); B.levels.forEach(L => L.dispose()); }
-        B.glow = new T.WebGLRenderTarget(W, H, { type: T.HalfFloatType });
-        B.levels = [];
-        for (let lw = W >> 1, lh = H >> 1; lw >= 8 && lh >= 8 && B.levels.length < 5; lw >>= 1, lh >>= 1) B.levels.push(new T.WebGLRenderTarget(lw, lh, { type: T.HalfFloatType, depthBuffer: false }));
-        B.w = W; B.h = H;
-      }
-      const autoClear = renderer.autoClear, shadows = renderer.shadowMap.autoUpdate, mask = camera.layers.mask, bg = scene.background, fog = scene.fog;
-      const clear = renderer.getClearColor(new T.Color()), clearA = renderer.getClearAlpha();
-      renderer.autoClear = false; renderer.shadowMap.autoUpdate = false;
-      renderer.setRenderTarget(B.glow); renderer.setClearColor(0x000000, 1); renderer.clear();
-      // the big solid things in black, so what's behind them doesn't glow through
-      scene.background = null; scene.fog = null;
-      camera.layers.set(0); camera.layers.enable(1);
-      const sw = B.swap; sw.length = 0;
-      scene.traverseVisible(o => {
-        if (!o.isMesh) return;
-        if (!o.userData.occluder && !(o.layers.mask & 2)) { sw.push(o, null); o.visible = false; return; }
-        sw.push(o, o.material); o.material = o.userData.blackMat || B.black;
-      });
-      renderer.render(scene, camera);
-      for (let i = 0; i < sw.length; i += 2) { if (sw[i + 1]) sw[i].material = sw[i + 1]; else sw[i].visible = true; }
-      camera.layers.set(3);
-      renderer.render(scene, camera);
-      camera.layers.mask = mask; scene.background = bg; scene.fog = fog;
-      let src = B.glow;
-      for (const L of B.levels) { pass(B, B.down, src, L); src = L; }
-      B.up.uniforms.strength.value = 1;
-      for (let i = B.levels.length - 1; i > 0; i--) pass(B, B.up, B.levels[i], B.levels[i - 1]);
-      B.up.uniforms.strength.value = 1.25;
-      pass(B, B.up, B.levels[0], null);
-      renderer.setClearColor(clear, clearA); renderer.autoClear = autoClear; renderer.shadowMap.autoUpdate = shadows;
+
+    // Motion blur: only for the game's own driving camera (not the crash's, a replay's or a director's),
+    // and not over a jump of the camera; off if the viewer prefers reduced motion. A frame drawn twice
+    // keeps its blur.
+    const still = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const MO = { prev: new T.Matrix4(), boxes: Array.from({ length: Post.MAX_BOXES }, () => new T.Matrix4()), moves: Array.from({ length: Post.MAX_BOXES }, () => new T.Vector3()), n: 0, boost: 0 };
+    const VP = new T.Matrix4(), lastVP = new T.Matrix4(), lastPos = new T.Vector3();
+    let wasDriving = false, blurred = false;
+    function motionNow() {
+      camera.updateMatrixWorld();
+      VP.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+      if (VP.equals(lastVP)) return blurred ? MO : null;
+      const driving = cam.driving && !still && camera.position.equals(cam.pos);
+      blurred = driving && wasDriving && camera.position.distanceTo(lastPos) < 4;
+      wasDriving = driving; MO.prev.copy(lastVP); lastVP.copy(VP); lastPos.copy(camera.position);
+      MO.boost += ((cam.boost ? 1 : 0) - MO.boost) * 0.08;
+      if (blurred) movingCars();
+      return blurred ? MO : null;
     }
-    function render() { renderer.render(scene, camera); if (opts.bloom) renderBloom(); }
+    // the player's car, and the nearest others that move: how far each went since the last frame, and
+    // its box (0.08 m off the ground, so the road under it still streaks)
+    const carBox = (out, m, b) => out.copy(m).multiply(Mw.makeScale(b[3], b[4], b[5]).setPosition(b[0], b[1], b[2])).invert();
+    const boxOf = (x0, x1, h, w) => [(x0 + x1) / 2, h / 2 + 0.1, 0, (x1 - x0) / 2 + 0.12, h / 2 + 0.02, w / 2 + 0.14];
+    const seen = [], mine = { m: new T.Matrix4(), was: new T.Vector3(), move: new T.Vector3(), box: null };
+    function movingCars() {
+      MO.n = 0;
+      const add = (o) => { if (o.move.lengthSq() > 16) return; carBox(MO.boxes[MO.n], o.m, o.box); MO.moves[MO.n++].copy(o.move); };
+      if (mine.box) add(mine);
+      for (const o of seen) if (o.on) { P.setFromMatrixPosition(o.m); o.d = P.distanceToSquared(camera.position); }
+      const near = seen.filter(o => o.on && o.d < 6400 && o.move.lengthSq() > 1e-4).sort((a, b) => a.d - b.d);
+      for (let i = 0; i < near.length && MO.n < Post.MAX_BOXES; i++) add(near[i]);
+    }
+
+    // What the cars reflect: the city as it stands (a panorama from the street, taken once its textures
+    // are in), with the sky's own reflection where that is brighter. In the day the photographed street
+    // does better.
+    let mirrored = phone || !look.envFrag;
+    function mirrorStreet() {
+      mirrored = true;
+      const cube = new T.WebGLCubeRenderTarget(256, { type: T.HalfFloatType, colorSpace: T.SRGBColorSpace }), eye = new T.CubeCamera(0.3, 2000, cube);
+      cube.isXRRenderTarget = true;   // the materials' own shaders, as in post.js
+      const at = level.start && level.poseAt ? level.poseAt(level.start.s, 0) : { x: 0, z: 0 };
+      eye.position.set(at.x, (level.terrain ? level.terrain(at.x, at.z) : 0) + 1.3, at.z);
+      const hidden = scene.children.filter(o => o.visible && o !== city && o !== scene.userData.dome && !o.isLight);
+      for (const o of hidden) o.visible = false;
+      eye.update(renderer, scene);
+      for (const o of hidden) o.visible = true;
+      // to light, as a 2:1 panorama
+      const flat = new T.WebGLRenderTarget(1024, 512, { type: T.HalfFloatType, depthBuffer: false });
+      const quad = new T.Mesh(new T.PlaneGeometry(2, 2), new T.ShaderMaterial({ depthTest: false, depthWrite: false, toneMapped: false,
+        uniforms: { cube: { value: cube.texture }, exposure: { value: look.exposure }, sunDir: { value: SUN_DIR } },
+        vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }',
+        fragmentShader: Post.LIGHT + look.envFrag.replace('varying vec3 vD;', '').replace('void main()', 'vec3 vD; void sky()') + `
+uniform samplerCube cube; varying vec2 vUv;
+void main() {
+  float a = (vUv.x - 0.5) * 6.2831853, y = sin((vUv.y - 0.5) * 3.14159265);
+  vD = vec3(cos(a) * sqrt(1.0 - y * y), y, sin(a) * sqrt(1.0 - y * y));
+  sky();
+  vec3 c = toLight(textureCube(cube, vD).rgb);
+  gl_FragColor = vec4(max(c, gl_FragColor.rgb * mix(0.75, 1.0, step(0.98, dot(vD, sunDir)) * step(0.5, max(c.r, c.b)))), 1.0);
+}` }));
+      quad.frustumCulled = false;
+      renderer.setRenderTarget(flat); renderer.render(quad, new T.OrthographicCamera(-1, 1, 1, -1, 0, 1)); renderer.setRenderTarget(null);
+      flat.texture.mapping = T.EquirectangularReflectionMapping;
+      const pm = new T.PMREMGenerator(renderer), street = pm.fromEquirectangular(flat.texture).texture, old = env;
+      pm.dispose(); flat.dispose(); cube.dispose(); quad.geometry.dispose(); quad.material.dispose();
+      env = street;
+      scene.traverse(o => { for (const m of o.material ? [].concat(o.material) : []) if (m.envMap === old) m.envMap = street; });
+    }
 
     // ------------------------------------------------ the cars' head and tail lights (glows)
     // lights: [{ x, y, z, r, g, b, size }] each frame; drawn as camera-facing points, and on the glow
@@ -382,15 +439,19 @@ const RaceRender = (() => {
         const tex = canvasTex(64, 64, (c, w, h) => { const gr = c.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, w / 2); gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(0.3, 'rgba(255,255,255,0.45)'); gr.addColorStop(1, 'rgba(255,255,255,0)'); c.fillStyle = gr; c.fillRect(0, 0, w, h); });
         tex.wrapS = tex.wrapT = T.ClampToEdgeWrapping;
         const mat = new T.PointsMaterial({ size: 0.5, map: tex, vertexColors: true, color: 0xb3b3b3, transparent: true, depthWrite: false, blending: T.AdditiveBlending, sizeAttenuation: true });
-        const pts = new T.Points(g, mat); pts.frustumCulled = false;
-        // (fainter and a little larger on the glow layer: a soft halo, not a flare)
-        const twin = new T.Points(g, new T.PointsMaterial({ size: 0.8, map: tex, vertexColors: true, color: 0x2e2e2e, transparent: true, depthWrite: false, blending: T.AdditiveBlending, sizeAttenuation: true }));
+        const pts = new T.Points(g, mat); pts.frustumCulled = false; pts.renderOrder = 4;   // over the cars' own lenses, under the smoke
+        const twin = new T.Points(g, new T.PointsMaterial({ size: 0.5, map: tex, vertexColors: true, color: 0x9a9a9a, transparent: true, depthWrite: false, blending: T.AdditiveBlending, sizeAttenuation: true }));
         twin.frustumCulled = false; twin.layers.set(3);
         scene.add(pts, twin);
         glowPts = { g, pts, twin, max };
       }
       const P = glowPts.g.attributes.position.array, Cc = glowPts.g.attributes.color.array, n = Math.min(list.length, glowPts.max);
-      for (let i = 0; i < n; i++) { const o = list[i]; P[3 * i] = o.x; P[3 * i + 1] = o.y; P[3 * i + 2] = o.z; Cc[3 * i] = o.r; Cc[3 * i + 1] = o.g; Cc[3 * i + 2] = o.b; }
+      for (let i = 0; i < n; i++) {
+        // 0.35 m nearer the camera: a lamp's middle lies behind its lens
+        const o = list[i], dx = camera.position.x - o.x, dy = camera.position.y - o.y, dz = camera.position.z - o.z, k = 0.35 / Math.max(1, Math.hypot(dx, dy, dz));
+        P[3 * i] = o.x + dx * k; P[3 * i + 1] = o.y + dy * k; P[3 * i + 2] = o.z + dz * k;
+        Cc[3 * i] = o.r; Cc[3 * i + 1] = o.g; Cc[3 * i + 2] = o.b;
+      }
       glowPts.g.setDrawRange(0, n);
       glowPts.g.attributes.position.needsUpdate = true; glowPts.g.attributes.color.needsUpdate = true;
     }
@@ -429,8 +490,8 @@ const RaceRender = (() => {
       }
     }
 
-    return { renderer, scene, camera, sun, env, cam, prepareCars, drawCar, endCars, preparePlayer, hasModel: (key) => !!made[key], drawPlayer, prepareWreck, wrecks, deform, orbit, get player() { return player; }, follow, cockpit, render, resize, prepareProps, drawProps, setCrashLift,
-      carMeshes, hemi, crashRoot, sunDir: SUN_DIR, renderBloom, carLights };
+    return { renderer, scene, camera, sun, get env() { return env; }, cam, prepareCars, drawCar, endCars, preparePlayer, hasModel: (key) => !!made[key], drawPlayer, prepareWreck, wrecks, deform, orbit, get player() { return player; }, follow, cockpit, render, resize, prepareProps, drawProps, setCrashLift,
+      carMeshes, hemi, crashRoot, carMatrix, sunDir: SUN_DIR, carLights, setQuality };
   }
 
   const MIRROR = new T.Matrix4().makeScale(1, 1, -1);
@@ -465,6 +526,7 @@ const RaceRender = (() => {
     if (p.img.complete && p.img.naturalWidth) t.needsUpdate = true;
     return t;
   }
+  const photosReady = () => Object.values(photos).every(p => p.img.complete);
   // the maps of surface `name` for UVs in units of `uvMetres`: { map, normalMap, roughnessMap }, or
   // null without the photos
   function surface(name, uvMetres) {
@@ -591,29 +653,69 @@ const RaceRender = (() => {
     return g;
   }
 
+  // ---------------------------------------------------------------- wet streets (look.wet: 0..1)
+  // where the puddles lie: tiling noise, four sizes, with a soft edge (red: 1 in a puddle)
+  let puddleTex = null;
+  function puddles() {
+    if (puddleTex) return puddleTex;
+    const N = 512, d = new Uint8Array(4 * N * N), f = new Float32Array(N * N);
+    let s = 90210;
+    const rnd = () => (s = (s * 16807) % 2147483647) / 2147483647;
+    for (const [cells, amp] of [[6, 0.5], [13, 0.27], [29, 0.15], [67, 0.08]]) {
+      const g = Float32Array.from({ length: cells * cells }, rnd), at = (i, j) => g[(j % cells) * cells + (i % cells)], ease = (t) => t * t * (3 - 2 * t);
+      for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+        const u = x * cells / N, v = y * cells / N, i = Math.floor(u), j = Math.floor(v), a = ease(u - i), b = ease(v - j);
+        f[y * N + x] += amp * ((at(i, j) * (1 - a) + at(i + 1, j) * a) * (1 - b) + (at(i, j + 1) * (1 - a) + at(i + 1, j + 1) * a) * b);
+      }
+    }
+    for (let p = 0; p < N * N; p++) { const t = Math.max(0, Math.min(1, (f[p] - 0.5) / 0.1)); d[4 * p] = d[4 * p + 1] = d[4 * p + 2] = 255 * t * t * (3 - 2 * t); d[4 * p + 3] = 255; }
+    const t = puddleTex = new T.DataTexture(d, N, N);
+    t.wrapS = t.wrapT = T.RepeatWrapping; t.magFilter = T.LinearFilter; t.minFilter = T.LinearMipmapLinearFilter; t.generateMipmaps = true; t.anisotropy = 4; t.needsUpdate = true;
+    return t;
+  }
+  // a street surface, wet: darker and smoother all over, a flat mirror in the puddles
+  function wetten(look, mat) {
+    if (!look.wet) return mat;
+    mat.onBeforeCompile = (sh) => {
+      sh.uniforms.puddleMap = { value: puddles() }; sh.uniforms.wet = { value: look.wet };
+      sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec2 vWet;')
+        .replace('#include <begin_vertex>', '#include <begin_vertex>\nvWet = (modelMatrix * vec4(transformed, 1.0)).xz;');
+      sh.fragmentShader = sh.fragmentShader.replace('#include <common>', `#include <common>\nuniform sampler2D puddleMap; uniform float wet; varying vec2 vWet;\n${Post.WET_UV}`)
+        .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
+float puddle = texture2D(puddleMap, wetUv(vWet)).r * wet;
+roughnessFactor = mix(roughnessFactor * (1.0 - 0.35 * wet), 0.07, puddle);
+diffuseColor.rgb *= 1.0 - 0.3 * wet - 0.3 * puddle;`)
+        .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\nnormal = normalize(mix(normal, nonPerturbedNormal, 0.95 * puddle));')
+        // the low sun's glare, kept from burning out the whole street
+        .replace('#include <lights_fragment_end>', '#include <lights_fragment_end>\nreflectedLight.directSpecular = min(reflectedLight.directSpecular, vec3(0.45));');
+    };
+    mat.customProgramCacheKey = () => 'wet';
+    return mat;
+  }
+
   // ---------------------------------------------------------------- the street
-  function buildStreet(group, level) {
+  function buildStreet(group, level, look) {
     const RH = level.roadHalf, WO = level.walkOut;
-    const road = new T.Mesh(ribbon(level, -RH, RH, 0, 8), new T.MeshStandardMaterial({ ...(surface('asphalt', 8) || { map: asphalt() }), color: 0xffffff, roughness: 0.92 }));
+    const road = new T.Mesh(ribbon(level, -RH, RH, 0, 8), wetten(look, new T.MeshStandardMaterial({ ...(surface('asphalt', 8) || { map: asphalt() }), color: 0xffffff, roughness: 0.92 })));
     road.receiveShadow = true;
     group.add(road);
     // markings: double yellow centre line, dashed white lane lines, solid white edge lines
-    const paint = (color) => new T.MeshStandardMaterial({ color, roughness: 0.7, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+    const paint = (color) => wetten(look, new T.MeshStandardMaterial({ color, roughness: 0.7, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }));
     const yellow = paint(0xd9b23a), white = paint(0xe9e9e6);
     for (const l of [-0.12, 0.12]) group.add(shadowed(new T.Mesh(ribbon(level, l - 0.06, l + 0.06, 0.004, 1), yellow)));
     for (const l of [-RH + 0.25, RH - 0.25]) group.add(shadowed(new T.Mesh(ribbon(level, l - 0.08, l + 0.08, 0.004, 1), white)));
     for (const l of [-3.5, 3.5]) group.add(shadowed(new T.Mesh(dashes(level, l, 0.07, 3, 9), white)));
-    // kerbs and pavements (flush: the cars drive over them)
-    const kerb = new T.MeshStandardMaterial({ ...(surface('concrete', 1) || { map: concrete() }), color: 0xc9c5bd, roughness: 0.85 });
-    const walk = new T.MeshStandardMaterial({ ...(surface('pavers', 4) || { map: pavers() }), color: 0xffffff, roughness: 0.9 });
+    // kerbs (a raised strip the wheels ride over: world.js) and pavements (flush with the street)
+    const kerb = wetten(look, new T.MeshStandardMaterial({ ...(surface('concrete', 1) || { map: concrete() }), color: 0xc9c5bd, roughness: 0.85 }));
+    const walk = wetten(look, new T.MeshStandardMaterial({ ...(surface('pavers', 4) || { map: pavers() }), color: 0xffffff, roughness: 0.9 }));
     for (const sg of [-1, 1]) {
-      group.add(shadowed(new T.Mesh(kerbStrip(level, sg * RH, sg * (RH + 0.25)), kerb)));
-      const w = new T.Mesh(ribbon(level, sg > 0 ? RH + 0.25 : -WO, sg > 0 ? WO : -RH - 0.25, 0.02, 4), walk);
+      group.add(shadowed(new T.Mesh(kerbStrip(level, sg * RH, sg * (RH + level.kerbW)), kerb)));
+      const w = new T.Mesh(ribbon(level, sg > 0 ? RH + level.kerbW : -WO, sg > 0 ? WO : -RH - level.kerbW, 0.02, 4), walk);
       w.receiveShadow = true;
       group.add(w);
     }
     // side streets: a stub of road with its barrier
-    const stubMat = new T.MeshStandardMaterial({ ...(surface('asphalt', 8) || { map: asphalt() }), roughness: 0.92 });
+    const stubMat = wetten(look, new T.MeshStandardMaterial({ ...(surface('asphalt', 8) || { map: asphalt() }), roughness: 0.92 }));
     for (const q of level.sideStreets) {
       const p = level.poseAt(q.s, q.side * RH), hs = p.h + (q.side > 0 ? Math.PI / 2 : -Math.PI / 2);
       const g = new T.PlaneGeometry(q.width, 26, 4, 13); g.rotateX(-Math.PI / 2);
@@ -641,8 +743,8 @@ const RaceRender = (() => {
     return g;
   }
   function kerbStrip(level, l0, l1) {
-    // a low bevelled strip: top at 0.08 m, a sloped face toward the road
-    const top = ribbon(level, l0 + (l1 - l0) * 0.4, l1, 0.08, 1), face = ribbon(level, l0, l0 + (l1 - l0) * 0.4, 0.04, 1);
+    // a low bevelled strip: its top at the kerb's height, a sloped face toward the road
+    const top = ribbon(level, l0 + (l1 - l0) * 0.4, l1, level.kerbH, 1), face = ribbon(level, l0, l0 + (l1 - l0) * 0.4, level.kerbH / 2, 1);
     return window.mergeGeometries([top, face]);
   }
 
@@ -665,14 +767,14 @@ const RaceRender = (() => {
     g.setIndex(idx);
     return g;
   }
-  function buildSurfaces(group, level) {
+  function buildSurfaces(group, level, look) {
     const S = level.surfaces, merged = (list, y, vScale) => list.length ? window.mergeGeometries(list.map(r => rect(level, r, y, vScale))) : null;
     const add = (g, mat) => { if (g) group.add(shadowed(new T.Mesh(g, mat))); };
-    add(merged(S.roads || [], 0, 8), new T.MeshStandardMaterial({ ...(surface('asphalt', 8) || { map: asphalt() }), color: 0xffffff, roughness: 0.92 }));
-    add(merged(S.walks || [], 0.02, 4), new T.MeshStandardMaterial({ ...(surface('pavers', 4) || { map: pavers() }), color: 0xffffff, roughness: 0.9 }));
-    add(merged(S.kerbs || [], 0.06, 1), new T.MeshStandardMaterial({ ...(surface('concrete', 1) || { map: concrete() }), color: 0xc9c5bd, roughness: 0.85 }));
+    add(merged(S.roads || [], 0, 8), wetten(look, new T.MeshStandardMaterial({ ...(surface('asphalt', 8) || { map: asphalt() }), color: 0xffffff, roughness: 0.92 })));
+    add(merged(S.walks || [], 0.02, 4), wetten(look, new T.MeshStandardMaterial({ ...(surface('pavers', 4) || { map: pavers() }), color: 0xffffff, roughness: 0.9 })));
+    add(merged(S.kerbs || [], level.kerbH, 1), wetten(look, new T.MeshStandardMaterial({ ...(surface('concrete', 1) || { map: concrete() }), color: 0xc9c5bd, roughness: 0.85 })));
     // paint: dashed lines cut into their dashes
-    const paint = (color) => new T.MeshStandardMaterial({ color, roughness: 0.7, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+    const paint = (color) => wetten(look, new T.MeshStandardMaterial({ color, roughness: 0.7, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }));
     for (const [name, color] of [['white', 0xe9e9e6], ['yellow', 0xd9b23a]]) {
       const parts = [];
       for (const ln of (S.lines || []).filter(q => q.color === name)) {
@@ -707,18 +809,42 @@ const RaceRender = (() => {
     { wall: 0x5f6b77, photo: 'concrete', tint: 0x8a96a2, frame: 0x22282e, glass: 0x1f3448, bay: 1.6, floor: 3.8, win: [0.05, 0.95, 0.12, 0.94] },   // glass tower
     { wall: 0xb9b2a5, photo: 'plaster', tint: 0xf2ece2, frame: 0x55524c, glass: 0x2c3540, bay: 3.2, floor: 3.3, win: [0.2, 0.8, 0.32, 0.82] },     // plaster
   ];
+  // Behind a lit window or shop front: a room, by where the line of sight through the glass meets its
+  // walls, floor and ceiling (at: the point on the glass, size: the room's, from its lower corner). Its
+  // colours, furniture and shelves come from the room's hash
+  const ROOM = `
+varying vec3 vWall;
+vec3 inside(vec3 at, vec3 size, vec2 who, float shop) {
+  vec3 n = normalize(cross(dFdx(vWall), dFdy(vWall))), d = normalize(vWall - cameraPosition);
+  n.y = 0.0; n = normalize(n) * sign(-dot(n, d));
+  vec3 r = vec3(dot(d, vec3(-n.z, 0.0, n.x)), d.y, max(-dot(d, n), 0.02));
+  vec3 t = (step(0.0, r) * size - at) / (r + vec3(1e-5));
+  float k = min(t.x, min(t.y, t.z)), h = hash2(who + 5.0), g = hash2(who + 9.0);
+  vec3 q = (at + r * k) / size;
+  vec3 tint = h < 0.6 ? vec3(1.0, 0.68, 0.36) : h < 0.85 ? vec3(1.0, 0.84, 0.62) : vec3(0.72, 0.86, 1.0);
+  vec3 wall = mix(vec3(0.75, 0.66, 0.56), vec3(0.55, 0.62, 0.66), g);
+  if (t.z <= min(t.x, t.y)) {   // the back wall: shelves of goods in a shop, a picture or a door in a room
+    vec2 s = vec2(q.x * mix(4.0, 14.0, shop), q.y * mix(2.0, 5.0, shop)), c = floor(s), e = fract(s);
+    float thing = hash2(c + who * 3.0);
+    if (shop > 0.5) wall = q.y < 0.72 ? (e.y < 0.12 ? vec3(0.2) : mix(vec3(0.12), 0.35 + 0.65 * vec3(thing, hash2(c + 2.0), hash2(c + 4.0)), step(e.y, 0.35 + 0.5 * thing) * step(0.08, e.x))) : wall;
+    else if (thing > 0.6 && e.x > 0.2 && e.x < 0.8 && e.y < 0.75) wall *= 0.45;
+  } else if (t.y <= t.x) wall = r.y > 0.0 ? vec3(0.9) + 2.5 * step(abs(fract(q.x * 2.0) - 0.5), 0.12) * step(abs(fract(q.z * 2.0) - 0.5), 0.3) : vec3(0.32, 0.24, 0.18);
+  // brighter near the ceiling, darker with depth; blinds part way down some
+  float lit = mix(0.45, 1.1, q.y) * mix(1.0, 0.6, q.z), blind = step(1.0 - 0.55 * fract(g * 7.3), at.y / size.y) * step(0.45, g) * (1.0 - shop);
+  return tint * mix(wall * lit * (0.6 + 0.8 * hash2(who + 1.0)), vec3(0.62) * (0.85 + 0.15 * step(0.3, fract(at.y * 9.0))), blind) * 1.5;
+}`;
   function facadeMaterial(style, look) {
-    const st = STYLES[style], maps = surface(st.photo, 6);
+    const st = STYLES[style], maps = surface(st.photo, 6), rooms = look.rooms && +look.windowGlow > 0.1;
     const m = new T.MeshStandardMaterial({ color: maps ? st.tint : st.wall, roughness: 0.85, metalness: 0.0, ...(maps || { map: concrete() }) });
     m.onBeforeCompile = (sh) => {
       sh.uniforms.uGlass = { value: new T.Color(st.glass) }; sh.uniforms.uFrame = { value: new T.Color(st.frame) };
       sh.uniforms.uCell = { value: new T.Vector2(st.bay, st.floor) }; sh.uniforms.uWin = { value: new T.Vector4(...st.win) };
-      sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nattribute vec2 uvM; attribute float seed; varying vec2 vUvM; varying float vSeed;')
-        .replace('#include <uv_vertex>', '#include <uv_vertex>\nvUvM = uvM; vSeed = seed;');
+      sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nattribute vec2 uvM; attribute float seed; varying vec2 vUvM; varying float vSeed; varying vec3 vWall;')
+        .replace('#include <uv_vertex>', '#include <uv_vertex>\nvUvM = uvM; vSeed = seed; vWall = position;');
       sh.fragmentShader = sh.fragmentShader.replace('#include <common>', `#include <common>
 uniform vec3 uGlass; uniform vec3 uFrame; uniform vec2 uCell; uniform vec4 uWin; varying vec2 vUvM; varying float vSeed;
 float hash2(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7)) + vSeed * 17.31) * 43758.5453); }
-float winMask; float frameMask; float litMask;`)
+float winMask; float frameMask; float litMask; vec3 roomLight;${rooms ? ROOM : ''}`)
         .replace('#include <map_fragment>', `#include <map_fragment>
 {
   vec2 cell = uCell; float ground = 4.6;
@@ -733,6 +859,12 @@ float winMask; float frameMask; float litMask;`)
   float fr = upper * (1.0 - w) * step(uWin.x - 0.05, f.x) * step(f.x, uWin.y + 0.05) * step(uWin.z - 0.05, f.y) * step(f.y, uWin.w + 0.05);
   frameMask = fr + (1.0 - upper) * step(3.7, vUvM.y) * step(vUvM.y, 4.1);
   litMask = step(${look.windowLit}, hash2(id)) * w + shop * step(0.5, hash2(vec2(floor(vUvM.x / 6.0), 7.0)));
+  roomLight = vec3(1.0, 0.8, 0.55);
+  ${rooms ? `if (litMask > 0.0) {
+    vec2 room = upper > 0.0 ? cell : vec2(6.0, ground), at = upper > 0.0 ? f * cell : vec2(sf * 6.0, vUvM.y);
+    vec2 who = upper > 0.0 ? id : vec2(floor(vUvM.x / 6.0), 71.0);
+    roomLight = inside(vec3(at, 0.0), vec3(room, upper > 0.0 ? 4.0 : 7.0), who, 1.0 - upper);
+  }` : ''}
   float shade = 0.85 + 0.3 * hash2(vec2(vSeed, 3.0));
   diffuseColor.rgb *= shade;
   diffuseColor.rgb = mix(diffuseColor.rgb, uFrame, clamp(frameMask, 0.0, 1.0));
@@ -741,10 +873,10 @@ float winMask; float frameMask; float litMask;`)
         .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix(roughnessFactor, 0.06, winMask);')
         .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\nnormal = normalize(mix(normal, nonPerturbedNormal, clamp(winMask + frameMask, 0.0, 1.0)));')
         .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\nmetalnessFactor = mix(metalnessFactor, 0.85, winMask);')
-        .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>\ntotalEmissiveRadiance += litMask * vec3(1.0, 0.8, 0.55) * ${look.windowGlow};`);
+        .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>\ntotalEmissiveRadiance += litMask * roomLight * ${look.windowGlow};`);
     };
     const lit = look.windowGlow === LOOK.windowGlow && look.windowLit === LOOK.windowLit ? '' : ':' + look.windowGlow + ':' + look.windowLit;
-    m.customProgramCacheKey = () => 'facade' + style + lit;
+    m.customProgramCacheKey = () => 'facade' + lit + (rooms ? 'rooms' : '');   // (the styles differ only in uniforms)
     return m;
   }
   function buildBuildings(group, level, look) {
@@ -823,12 +955,15 @@ float winMask; float frameMask; float litMask;`)
     if (!lamps.length) return;
     const tex = canvasTex(128, 128, (c, w, h) => { const g = c.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, w / 2); g.addColorStop(0, 'rgba(255,214,150,0.55)'); g.addColorStop(0.5, 'rgba(255,190,120,0.2)'); g.addColorStop(1, 'rgba(255,170,100,0)'); c.fillStyle = g; c.fillRect(0, 0, w, h); });
     tex.wrapS = tex.wrapT = T.ClampToEdgeWrapping;
-    const g = new T.PlaneGeometry(1, 1); g.rotateX(-Math.PI / 2);
-    const im = new T.InstancedMesh(g, new T.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, blending: T.AdditiveBlending, polygonOffset: true, polygonOffsetFactor: -4 }), lamps.length);
-    const M = new T.Matrix4();
-    // the lamp's head hangs about 2.1 m out over the street from the post
-    lamps.forEach((p, i) => { const x = p.x + Math.cos(p.h) * 2.1, z = p.z + Math.sin(p.h) * 2.1; M.makeScale(13, 1, 13).setPosition(x, groundY(level, x, z) + 0.05, z); im.setMatrixAt(i, M); });
-    im.renderOrder = 2; group.add(im);
+    tex.generateMipmaps = false; tex.minFilter = T.LinearFilter;   // at a flat angle a mipmap is one flat colour, with a hard edge
+    // the lamp's head hangs about 2.1 m out over the street from the post; each pool follows the ground
+    const g = window.mergeGeometries(lamps.map(l => {
+      const one = new T.PlaneGeometry(13, 13, 8, 8); one.rotateX(-Math.PI / 2); one.translate(l.x + Math.cos(l.h) * 2.1, 0, l.z + Math.sin(l.h) * 2.1);
+      const p = one.attributes.position; for (let i = 0; i < p.count; i++) p.setY(i, groundY(level, p.getX(i), p.getZ(i)) + 0.05);
+      return one;
+    }));
+    const pools = new T.Mesh(g, new T.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, blending: T.AdditiveBlending, polygonOffset: true, polygonOffsetFactor: -4 }));
+    pools.renderOrder = 2; group.add(pools);
   }
 
   // ---------------------------------------------------------------- street furniture (instanced)
@@ -1074,12 +1209,8 @@ float lnoise(vec3 p) {
 
   // ---------------------------------------------------------------- instanced cars
   // one merged copy of model `key`: the body by material class, the wheel (tyre and rim) separately
-  async function instancedCar(key, capacity, scene, lights = 1) {
-    const b64 = window.CAR_ASSETS[key], bin = atob(b64), buf = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i);
-    const draco = new DRACOLoader(); draco.setDecoderPath('https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/libs/draco/gltf/');
-    const loader = new GLTFLoader(); loader.setDRACOLoader(draco);
-    const gltf = await new Promise((res, rej) => loader.parse(buf.buffer, '', res, rej));
+  async function instancedCar(key, capacity, scene, lights, env) {
+    const gltf = await CarModels.parseGLB(key);
     const phys = window.CAR_PHYS[key], mats = phys.materials || {};
     const body = {}, wheel = {};
     gltf.scene.updateMatrixWorld(true);
@@ -1093,7 +1224,6 @@ float lnoise(vec3 p) {
       const id = info.cls === 'paint' ? 'paint' : info.cls + ':' + o.material.name;
       (dest[id] = dest[id] || { info, list: [] }).list.push(g);
     });
-    const env = scene.environment;
     const make = (groups, count) => Object.entries(groups).map(([id, { info, list }]) => {
       const g = window.mergeGeometries(list);
       const col = new T.Color().setRGB(info.color[0], info.color[1], info.color[2], T.LinearSRGBColorSpace);
@@ -1121,5 +1251,5 @@ float lnoise(vec3 p) {
     return { body: bodyMeshes, wheelMeshes, wheels, paint: bodyMeshes.find(m => m.instanceColor), used: 0 };
   }
 
-  return { create, DUSK, NIGHT, lookFor };
+  return { create, DUSK, NIGHT, lookFor, buildLampPools };
 })();

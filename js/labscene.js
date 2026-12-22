@@ -9,6 +9,16 @@ const LabScene = (() => {
   const YAXIS = V(0, 1, 0);
   const std = (color, rough = 0.6, metal = 0, extra) => new T.MeshStandardMaterial(Object.assign({ color, roughness: rough, metalness: metal }, extra || {}));
   const scene = () => Scene3D.scene;
+  // takes a prop out of the scene and frees its GPU memory (the shared textures stay)
+  function remove(g) {
+    scene().remove(g);
+    g.traverse((o) => {
+      if (!o.geometry) return;
+      o.geometry.dispose();
+      if (o.isInstancedMesh) o.dispose();
+      for (const m of [].concat(o.material)) { if (m.map && ![honeyTex, alu, target].includes(m.map)) m.map.dispose(); m.dispose(); }
+    });
+  }
   function shadowed(m) { m.castShadow = true; m.receiveShadow = true; return m; }
   function placeSeg(mesh, a, b, base) {
     const d = V().subVectors(b, a), len = d.length();
@@ -82,7 +92,7 @@ const LabScene = (() => {
     }
     setCrush(null);
     scene().add(g);
-    return { group: g, setCrush, dispose() { scene().remove(g); g.traverse(o => { if (o.isMesh) { o.geometry.dispose(); } }); } };
+    return { group: g, setCrush, dispose() { remove(g); } };
   }
 
   // ---------------------------------------------------------------- pole
@@ -96,7 +106,7 @@ const LabScene = (() => {
     cap.position.set(def.x, 2.0, def.z);
     g.add(m, base, cap);
     scene().add(g);
-    return { group: g, dispose() { scene().remove(g); } };
+    return { group: g, dispose() { remove(g); } };
   }
 
   // ---------------------------------------------------------------- the side-impact barrier trolley
@@ -219,7 +229,7 @@ const LabScene = (() => {
         w.mesh.rotation.set(0, -Math.atan2(f.z, f.x), 0);
       }
     }
-    return { group, setRigid, setDeformed, lat, dispose() { scene().remove(group); for (const q of parts) q.geo.dispose(); } };
+    return { group, setRigid, setDeformed, lat, dispose() { remove(group); } };
   }
 
   // ---------------------------------------------------------------- whiplash sled
@@ -319,7 +329,7 @@ const LabScene = (() => {
         placeSeg(limbs['upper' + s], sh, elbow, 0.26); placeSeg(limbs['fore' + s], elbow, hand, 0.24);
       }
     }
-    return { group: g, set, get sledX() { return sledX; }, headWorld() { return head.getWorldPosition(V()); }, dispose() { scene().remove(g); } };
+    return { group: g, set, get sledX() { return sledX; }, headWorld() { return head.getWorldPosition(V()); }, dispose() { remove(g); } };
   }
 
   // ---------------------------------------------------------------- pedestrian
@@ -381,7 +391,7 @@ const LabScene = (() => {
       placeSeg(parts.neck, p(3), p(4), 0.06 * sc);
       parts.head.position.copy(p(5));
     }
-    return { group: g, walk, chain, setBox(on) { box.visible = on; }, dispose() { scene().remove(g); } };
+    return { group: g, walk, chain, setBox(on) { box.visible = on; }, dispose() { remove(g); } };
   }
 
   // ---------------------------------------------------------------- sensor cone (AEB)
@@ -405,7 +415,7 @@ const LabScene = (() => {
       sweep.rotation.y = Math.sin(ph) * fov;
       fan.material.opacity = state >= 4 ? 0.26 : 0.16;
     }
-    return { group: g, set, dispose() { scene().remove(g); } };
+    return { group: g, set, dispose() { remove(g); } };
   }
 
   // ---------------------------------------------------------------- momentum arrows
@@ -421,7 +431,7 @@ const LabScene = (() => {
         a.setLength(len, Math.min(0.6, 0.3 * len + 0.15), Math.min(0.35, 0.15 * len + 0.1));
       },
       hide() { for (const a of list) a.visible = false; },
-      dispose() { for (const a of list) scene().remove(a); },
+      dispose() { for (const a of list) remove(a); },
     };
   }
 

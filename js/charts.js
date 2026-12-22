@@ -38,7 +38,7 @@ const Charts = (() => {
       let down = false;
       this.canvas.addEventListener('pointerdown', (e) => { down = true; this.canvas.setPointerCapture(e.pointerId); scrub(e); });
       this.canvas.addEventListener('pointermove', (e) => { if (down) scrub(e); });
-      this.canvas.addEventListener('pointerup', () => { down = false; });
+      for (const ev of ['pointerup', 'pointercancel']) this.canvas.addEventListener(ev, () => { down = false; });
       this.ro = new ResizeObserver(() => this.render());
       this.ro.observe(this.canvas);
     }
@@ -141,7 +141,9 @@ const Charts = (() => {
         ctx.strokeStyle = s.color; ctx.lineWidth = s.width || 1.5; ctx.setLineDash(s.dash || []);
         ctx.beginPath();
         let started = false;
-        const step = Math.max(1, Math.floor(s.x.length / (this.w * 3)));
+        let shown = 0;   // samples inside the visible range
+        for (const x of s.x) if (x >= this.xr[0] && x <= this.xr[1]) shown++;
+        const step = Math.max(1, Math.floor(shown / (this.w * 3)));
         for (let i = 0; i < s.x.length; i += step) {
           const x = s.x[i];
           if (x < this.xr[0] - 1e-9 || x > this.xr[1] + 1e-9) { started = false; continue; }

@@ -78,6 +78,9 @@ const RaceCar = (() => {
       // ground point, vertical speed, in the air?, put back on the ground next step?, the ground's
       // (or the flight's) pitch and roll for drawing
       y: 0, vy: 0, air: false, snap: true, gPitch: 0, gRoll: 0,
+      // over a kerb: the body's bounce on its springs (m, m/s; drawn on top of y), and the last strike
+      // (the wheel's speed into the kerb, m/s; the game takes it and sets it back to 0)
+      kerbY: 0, kerbV: 0, kerbHit: 0,
       // the model's origin (the pose the renderer and the crash solver use)
       get pose() { const c = Math.cos(car.h), s = Math.sin(car.h); return { x: car.x - c * cgX, z: car.z - s * cgX, heading: car.h }; },
       get speed() { return Math.hypot(car.vx, car.vz); },
@@ -87,14 +90,15 @@ const RaceCar = (() => {
         car.x = x + c * cgX; car.z = z + s * cgX; car.h = h;
         car.vx = c * (speed || 0); car.vz = s * (speed || 0); car.yaw = 0; car.ax = car.ay = 0;
         car.pitch = car.roll = car.pv = car.rv = 0; car.steer = 0;
-        car.air = false; car.vy = 0; car.snap = true;
+        car.air = false; car.vy = 0; car.snap = true; car.kerbY = car.kerbV = car.kerbHit = 0;
       },
       // driven along a path by someone else (traffic): place the model's origin and set the motion
-      setKinematic(x, z, h, speed, yaw) {
+      // (dt: the time since it was last placed, which turns the wheels)
+      setKinematic(x, z, h, speed, yaw, dt = 1 / 240) {
         const c = Math.cos(h), s = Math.sin(h);
         car.x = x + c * cgX; car.z = z + s * cgX; car.h = h;
         car.vx = c * speed; car.vz = s * speed; car.yaw = yaw || 0;
-        for (const w of W) w.spin += speed / R / 240;
+        for (const w of W) w.spin += speed / R * dt;
       },
       // velocity of the model's origin (for the crash hand-over)
       originVelocity() { const c = Math.cos(car.h), s = Math.sin(car.h), px = -c * cgX, pz = -s * cgX; return [car.vx - car.yaw * pz, car.vz + car.yaw * px]; },

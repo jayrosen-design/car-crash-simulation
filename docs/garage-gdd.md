@@ -67,8 +67,8 @@ order is the lineup order on the garage screen.
 - **Ram 1500 TRX.** 2.9 t of supercharged pickup: 3.7 s to 100 km/h and a 190 km/h limiter (`vlimit`).
   The lattice fills over the open bed up to the rails (`bedTop`).
 - **Ducati Hypermotard.** Leans into every corner (from the cornering force, up to 55°), wheelies on hard
-  launches, threads gaps no car fits. Its rider is a real human figure posed on the bike. The crash is a
-  rigid break-up: mirrors and exhaust come off by impact speed and the rider is thrown.
+  launches, threads gaps no car fits. Its rider is a real human figure posed on the bike. In a crash
+  the mirrors and exhaust come off by impact speed, and the rider is thrown as a jointed ragdoll.
 - **Type 87 Reconnaissance Vehicle.** It doesn't race; it arrives. Governed to 100 km/h (110 with boost),
   it turns on the spot and shoves cars aside; cars don't hurt it and walls only a quarter as much. In Race
   it is **unranked** and stalls instead of crashing; in Destruction a car it hits goes through the crash
@@ -195,7 +195,8 @@ tests.
   Each passes the crash checks the photographed cars pass: intact at 30 km/h; at 56 km/h into a rigid
   barrier, 300–800 mm of crush and 25–80 g with nothing off; parts off at 150 km/h.
 - **Bike:** 0–100 in 3.0–3.6 s, top 221–239 km/h; the lean follows the cornering force; a wheelie that
-  settles; no breakdown after a hard slalom; its crash throws the rider and sheds parts.
+  settles; no breakdown after a hard slalom; its crash throws the rider (a jointed body whose joints stay
+  inside human limits) and sheds parts.
 - **Armoured car:** top 96–104 km/h; a 90° pivot in 1.5–4 s; pushes a stopped car more than 3 m keeping
   70% of its speed; no damage from cars and a quarter from walls.
 - **Every vehicle** can be picked, driven and crashed in both games, with every part found by name in
@@ -223,6 +224,6 @@ Built as above, and measured:
 - A bus model: the Destruction buses are still built in code.
 - The Audi A7 download: one 1-million-triangle mesh with no real materials to split it by.
 - Unlocks or progression: all twelve are available from the start.
-- The new vehicles in the crash simulator's tests (it keeps its calibrated cars).
+- The motorcycle and armoured car in the crash simulator. The eight other road cars are in its free tests and its two-vehicle lab; the other labs keep their calibrated cars.
 - The bike and armoured car as rivals or traffic.
-- A jointed ragdoll rider: the rider is one rigid body.
+

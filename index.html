@@ -4,7 +4,22 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Car Crash Simulation</title>
+<meta name="description" content="Crash a car into a barrier or a brick wall at the speed and angle you choose, then replay it in slow motion with the dummy's injury results, forces and energy.">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Car Crash Simulation">
+<meta property="og:title" content="Car Crash Simulation">
+<meta property="og:description" content="Crash a car into a barrier or a brick wall at the speed and angle you choose, then replay it in slow motion with the dummy's injury results, forces and energy.">
+<meta property="og:url" content="https://car-crash-simulation.vercel.app/Simulator.html">
+<meta property="og:image" content="https://car-crash-simulation.vercel.app/media/shot-rigid.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='15' fill='%23111'/%3E%3Cpath d='M16 16V3a13 13 0 0 1 13 13zM16 16v13A13 13 0 0 1 3 16z' fill='%23f5c518'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="css/style.css">
+<style>
+  #more-cars, select.more { width: 100%; margin: 4px 0; padding: 6px 8px; background: #0e1217; border: 1px solid var(--line); border-radius: 9px; cursor: pointer; }
+  #more-cars.on, select.more.on { background: #2a3442; border-color: #4a5868; }
+  #res-base { margin-bottom: 12px; gap: 6px; }
+  #base-text { flex-basis: 100%; }
+</style>
 <script type="importmap">
 { "imports": {
     "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
@@ -75,6 +90,7 @@
           <button data-v="mustang">Mustang GT500<small>coupe</small></button>
           <button data-v="lab">Lab sedan<small>procedural</small></button>
         </div>
+        <select id="more-cars" aria-label="More cars from the garage"><option value="">More cars from the garage…</option></select>
         <span class="hint" id="veh-credit"></span>
       </div>
       <div class="field" id="damage-field">
@@ -143,10 +159,10 @@
     </section>
     <section>
       <div class="field">
-        <span class="field-head"><span>Physics solver</span><span class="muted">GPU: rigid barrier only</span></span>
+        <span class="field-head"><span>Physics solver</span><span class="muted">GPU: experimental</span></span>
         <div class="seg" data-name="solver">
           <button data-v="cpu" class="on" title="The JavaScript solver: everything, including parts coming off">CPU</button>
-          <button data-v="gpu" title="Experimental: the car's lattice solved on the graphics card (WebGPU). Parts don't come off, and tyres don't burst.">GPU<small>WebGPU, experimental</small></button>
+          <button data-v="gpu" title="Experimental: the car's lattice solved on the graphics card (WebGPU)">GPU<small>WebGPU, experimental</small></button>
         </div>
         <span class="hint" id="solver-hint" hidden></span>
       </div>
@@ -192,6 +208,11 @@
     <div id="res-body">
       <div id="res-notes"></div>
       <div id="res-hazard"></div>
+      <div id="res-base" class="toggles">
+        <button id="btn-base" class="small">Keep as baseline</button>
+        <button id="btn-base-clear" class="small" hidden>Clear baseline</button>
+        <span id="base-text" class="muted small" role="status"></span>
+      </div>
       <div class="res-section">
         <h3>Occupant</h3>
         <div id="res-occupant" class="metrics"></div>
@@ -215,13 +236,13 @@
         <div data-panel="vehicle" class="charts" hidden></div>
         <div data-panel="energy" class="charts" hidden></div>
       </div>
-      <p class="disclaimer">Teaching model, not validated against physical crash tests. Use it to compare trends between settings, not to predict real injuries. Limits shown are FMVSS&nbsp;208 values for the 50th-percentile male dummy.</p>
+      <p class="disclaimer">Teaching model, not a validated one. Use it to compare trends between settings, not to predict real injuries. Limits shown are FMVSS&nbsp;208 values for the 50th-percentile male dummy (tibia: UN&nbsp;R94).</p>
     </div>
   </aside>
 
   <!-- Playback bar -->
   <div id="timeline" class="panel bottom" hidden>
-    <button id="btn-play" class="primary small" aria-label="Play">Pause</button>
+    <button id="btn-play" class="primary small">Pause</button>
     <div class="time"><span id="tl-time">0.0</span> <span id="tl-unit">ms</span></div>
     <input id="tl-scrub" type="range" min="0" max="1000" step="1" value="0" aria-label="Playback time">
     <label class="sel">Speed
@@ -307,10 +328,12 @@
 <script src="js/vehicles.js"></script>
 <script src="js/physics.js"></script>
 <script src="js/gpu-lattice.js"></script>
+<script src="js/crash-worker.js"></script>
 <script src="js/guidance.js"></script>
 <script src="js/whiplash.js"></script>
 <script src="js/pedestrian.js"></script>
 <script src="js/music.js"></script>
+<script src="js/quality.js"></script>
 <script>
   // the simulator's background music, which picks up where the last test page left it (js/music.js)
   Music.bindButton(document.getElementById('btn-music'));
@@ -321,7 +344,7 @@
   // works when opened straight from disk (file://), where local module imports are blocked.
   // The standalone build (tools/build-standalone.js) embeds them as text/x-inline blocks.
   // With ?lab=<id> the crash labs (labs.js) run instead of the free simulator (app.js).
-  const APP_SCRIPTS = ['js/charts.js', 'js/fx.js', 'js/cinematic.js', 'js/export.js', 'js/fire.js', 'js/carmodel.js', 'js/scene.js', 'js/labscene.js', 'js/app.js', 'js/labs.js'];
+  const APP_SCRIPTS = ['js/charts.js', 'js/fx.js', 'js/cinematic.js', 'js/export.js', 'js/fire.js', 'js/carmodel.js', 'js/post.js', 'js/scene.js', 'js/labscene.js', 'js/app.js', 'js/labs.js'];
   const skip = new URLSearchParams(location.search).get('lab') ? 'js/app.js' : 'js/labs.js';
   try {
     const THREE = await import('three');

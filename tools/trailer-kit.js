@@ -39,7 +39,7 @@ async function recordTakes(b, game, { dir, log, only }) {
     if (only && !only.includes(name)) continue;
     const t0 = Date.now();
     await b.send('Emulation.setDeviceMetricsOverride', { width: SQ, height: SQ, deviceScaleFactor: 1.5, mobile: false });
-    await b.send('Page.navigate', { url: game.page + '?' + take.query });
+    await b.send('Page.navigate', { url: game.page + '?quality=high&' + take.query });
     for (let i = 0; i < 600; i++) { await sleep(200); try { if (await b.ev(game.ready)) break; } catch { /* loading */ } }
     if (!(await b.ev(game.ready))) throw new Error(`${name}: the page did not get ready`);
     await b.ev(`(${game.director.toString()})()`);
@@ -119,7 +119,16 @@ function overlayAt(edit, f, events, extra) {
   if (s.slow && s.src) o.slow = true;
   const src = s.src ? sourceOf(edit, f, events) : null;
   if (extra) extra(o, s, f, src, age);
-  for (const [t0, card] of edit.TITLES) if (f >= t0) { o.card = Object.assign({ age: f - t0, titleAge: f - edit.TITLES[0][0] }, card); o.logo = false; }
+  // the titles: each holds until the next; a null one ends them (titles mid-video); titleAge counts
+  // from the first of a run of titles (their slow push in)
+  let run0 = null;
+  const shotCard = o.card, shotLogo = o.logo;
+  for (const [t0, card] of edit.TITLES) {
+    if (f < t0) break;
+    if (!card) { run0 = null; if (shotCard) o.card = shotCard; else delete o.card; o.logo = shotLogo; continue; }
+    if (run0 === null) run0 = t0;
+    o.card = Object.assign({ age: f - t0, titleAge: f - run0 }, card); o.logo = false;
+  }
   if (f >= total - 18) o.black = Math.max(o.black || 0, (f - (total - 18)) / 17);
   return o;
 }
@@ -136,7 +145,7 @@ function musicHits(edit) {
     if (s.sfx === 'whoosh' || s.wipe) hits.push({ t, kind: 'whoosh', dur: 0.35 });
     if (s.sfx === 'cash' || s.sfx === 'tick') hits.push({ t, kind: 'tick', v: 0.8 });
   }
-  for (const [f, , sfx] of edit.TITLES) hits.push({ t: f / FPS, kind: sfx });
+  for (const [f, card, sfx] of edit.TITLES) if (card) hits.push({ t: f / FPS, kind: sfx });
   return hits;
 }
 function check(edit, events) {
@@ -268,8 +277,9 @@ const COMPOSITOR = `<!doctype html><html><head><meta charset="utf-8">
       const c = s.card, key = JSON.stringify([c.tag, c.title, c.cta, c.url, c.kind, c.over]);
       if (key !== cardKey) {
         cardKey = key; cd.className = (c.over ? 'over ' : '') + (c.kind === 'title' ? 'title' : '');
+        const brand = String(c.title).replace(/<[^>]*>/g, '').trim().toLowerCase() === 'car crash simulation';
         cd.querySelector('.in').innerHTML = c.kind === 'title'
-          ? '<div class="kick"><span class="tg"></span><span>Car Crash <b>Simulation</b></span></div><h1>' + esc(c.title) + '</h1><div class="stripe"></div><p>' + esc(c.tag) + '</p>' + (c.cta ? '<div class="cta">' + esc(c.cta) + '</div>' : '') + (c.url ? '<span class="url">' + esc(c.url) + '</span>' : '')
+          ? (brand ? '' : '<div class="kick"><span class="tg"></span><span>Car Crash <b>Simulation</b></span></div>') + '<h1>' + esc(c.title) + '</h1><div class="stripe"></div><p>' + esc(c.tag) + '</p>' + (c.cta ? '<div class="cta">' + esc(c.cta) + '</div>' : '') + (c.url ? '<span class="url">' + esc(c.url) + '</span>' : '')
           : (c.tag ? '<small>' + esc(c.tag) + '</small><br>' : '') + '<h1>' + c.title + '</h1>';
       }
       const inn = cd.querySelector('.in');

@@ -6,8 +6,8 @@
  * street lights, trees and traffic lights,
  * buildings set back from the pavement, and more buildings filling the blocks behind them. Rolling
  * hills on some straights (terrain), jump ramps across the street (groundAt adds them), and props to
- * knock over (props.js). The crash solver works on flat ground: the game runs a crash at the local
- * ground height (see game.js).
+ * knock over (props.js). A crash on a hill gets the ground around it as a grid of heights (crash.js,
+ * groundAround).
  *
  * Conventions (as js/physics.js): x and z on the ground, y up; a heading h points along
  * (cos h, sin h); a lateral offset l is measured to the right of the circuit's direction, along
@@ -26,6 +26,7 @@ const CrashLevel = (() => {
   const LANES = [-5.25, -1.75, 1.75, 5.25];   // lateral offsets: < 0 oncoming, > 0 with the race
   const ROAD_HALF = 7.5;                       // kerb line
   const WALK_OUT = 12;                         // outer edge of the pavement
+  const KERB_W = 0.25, KERB_H = 0.08;          // the raised strip along the kerb line
   const DS = 1;                                // m between circuit samples
 
   function rng(seed) {
@@ -210,6 +211,14 @@ const CrashLevel = (() => {
       }
       out.h = h; out.gx = gx; out.gz = gz;
       return out;
+    }
+
+    // how far (x, z) is from the nearer kerb's raised strip (0: on it); at: { i } the circuit sample
+    // to look near, kept up to date
+    function kerbDist(x, z, at) {
+      const f = nearest(x, z, at.i), l = Math.abs(f.l) - ROAD_HALF;
+      at.i = f.i;
+      return Math.max(0, -l, l - KERB_W);
     }
 
     // ------------------------------------------------ side streets, buildings, street furniture
@@ -431,7 +440,7 @@ const CrashLevel = (() => {
       level: levelKey, name: D.name, look: D.look, ground: D.ground, containers, cranes, water: D.quay !== undefined ? { z: D.quay } : null, seed: opts.seed || D.seed, circuit: C, length: L, laps: 3, lanes: LANES, laneWidth: LANE_W, roadHalf: ROAD_HALF, walkOut: WALK_OUT,
       start: { s: START_S }, corners,
       buildings, skyline, sideStreets, lamps, trees, signals, barriers, rails, stops, props, ramps, hills: HILLS,
-      colliders: { boxes, cyls }, collidersNear, nearest, poseAt, sampleAt, wrapDiff, terrain, groundAt, rampProfile,
+      colliders: { boxes, cyls }, collidersNear, nearest, poseAt, sampleAt, wrapDiff, terrain, groundAt, rampProfile, kerbDist, kerbW: KERB_W, kerbH: KERB_H,
       bounds: { x0, x1, z0, z1 },
     };
   }

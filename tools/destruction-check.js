@@ -16,6 +16,8 @@
  *             stays on top and both go to sleep; one at 30 m/s stops at a wall; two cars colliding
  *             keep their momentum (but for friction with the ground); an explosion pushes harder near
  *             it and not at all beyond its radius; the same run twice is identical
+ * dents:      a wreck hit twice is dented where each hit landed, the first dent stays, and the rest of
+ *             it keeps its shape; the same run twice is identical
  * score:      the cash shown equals what was paid; multipliers scale the total; a totalled car pays
  *             its value and a quarter more; a tanker goes up at a third of its damage
  * Exits non-zero on any failure.
@@ -182,34 +184,58 @@ if (want('ramps')) {
 if (want('wrecks')) {
   const flat = (extra = []) => ({ groundAt: (x, z, o = {}) => { o.h = 0; o.gx = 0; o.gz = 0; return o; }, terrain: () => 0, collidersNear: () => extra });
   const car = (W, p, v, h = 0, o = {}) => W.add(Object.assign({ kind: 'car', key: 'lexus', p, q: Wrecks.yawQ(h), v, size: [4.86, 1.6, 1.92], m: 1950, value: 48000 }, o));
-  const DT = 1 / 120;
+  const DT = 1 / 120, DENTS = { dents: true };   // (as the game has it)
   const energy = (W) => W.bodies.reduce((e, b) => e + 0.5 * b.m * (b.v[0] ** 2 + b.v[1] ** 2 + b.v[2] ** 2) + b.m * 9.81 * b.p[1], 0);
   const lowest = (W, b) => Math.min(...b.spheres.map(s => b.p[1] + Wrecks.rot(b.q, s)[1] - s[3]));
   // dropped from 3 m, tilted
-  const W1 = Wrecks.create(flat()), d = car(W1, [0, 3, 0], [0, 0, 0]); d.q = Wrecks.qmul([Math.sin(0.15), 0, 0, Math.cos(0.15)], d.q);
+  const W1 = Wrecks.create(flat(), DENTS), d = car(W1, [0, 3, 0], [0, 0, 0]); d.q = Wrecks.qmul([Math.sin(0.15), 0, 0, Math.cos(0.15)], d.q);
   let rises = 0, prev = energy(W1), deepest = 0;
   for (let i = 0; i < 120 * 5; i++) { W1.step(DT); const e = energy(W1); if (e > prev + 50) rises++; prev = e; deepest = Math.min(deepest, lowest(W1, d)); }
   // a stack
-  const W2 = Wrecks.create(flat()), lo = car(W2, [0, 0.8, 0], [0, 0, 0]), up = car(W2, [0.3, 2.6, 0.1], [0, 0, 0], 0.4);
+  const W2 = Wrecks.create(flat(), DENTS), lo = car(W2, [0, 0.8, 0], [0, 0, 0]), up = car(W2, [0.3, 2.6, 0.1], [0, 0, 0], 0.4);
   for (let i = 0; i < 120 * 6; i++) W2.step(DT);
   // a wall at 30 m/s
-  const W3 = Wrecks.create(flat([{ box: true, x: 20, z: 0, hx: 1, hz: 10, angle: 0, height: 10 }])), wc = car(W3, [0, 0.8, 0], [30, 0, 0]);
+  const W3 = Wrecks.create(flat([{ box: true, x: 20, z: 0, hx: 1, hz: 10, angle: 0, height: 10 }]), DENTS), wc = car(W3, [0, 0.8, 0], [30, 0, 0]);
   let far = 0; for (let i = 0; i < 120 * 2; i++) { W3.step(DT); far = Math.max(far, wc.p[0]); }
   // momentum in a T-bone (a short time: friction with the ground takes some)
-  const W4 = Wrecks.create(flat()), ta = car(W4, [-6, 0.8, 0], [20, 0, 0]), tb = car(W4, [0, 0.8, 0], [0, 0, 8], Math.PI / 2, { m: 1890 });
+  const W4 = Wrecks.create(flat(), DENTS), ta = car(W4, [-6, 0.8, 0], [20, 0, 0]), tb = car(W4, [0, 0.8, 0], [0, 0, 8], Math.PI / 2, { m: 1890 });
   const mom = () => [0, 2].map(i => W4.bodies.reduce((s, x) => s + x.m * x.v[i], 0));
   const m0 = mom(); let contactAt = -1;
   for (let i = 0; i < 120 && contactAt < 0; i++) { W4.step(DT); if (ta.v[0] < 19.5) contactAt = i; }
   for (let i = 0; i < 4; i++) W4.step(DT);
   const m1 = mom(), dm = Math.hypot(m1[0] - m0[0], m1[1] - m0[1]) / Math.hypot(m0[0], m0[1]);
   // explosion falloff
-  const W5 = Wrecks.create(flat()), n5 = car(W5, [4, 0.8, 0], [0, 0, 0]), m5 = car(W5, [10, 0.8, 8], [0, 0, 0]), f5 = car(W5, [30, 0.8, 0], [0, 0, 0]);
+  const W5 = Wrecks.create(flat(), DENTS), n5 = car(W5, [4, 0.8, 0], [0, 0, 0]), m5 = car(W5, [10, 0.8, 8], [0, 0, 0]), f5 = car(W5, [30, 0.8, 0], [0, 0, 0]);
   W5.explode(0, 0.8, 0, 28, 26, 'tanker', null);
   const sp = (b) => Math.hypot(...b.v);
   // determinism
-  const heap = () => { const W = Wrecks.create(flat(), { seed: 3 }); for (let i = 0; i < 12; i++) car(W, [(i % 4) * 3 - 5, 0.8 + Math.floor(i / 4) * 1.9, (i % 3) * 1.1], [Math.sin(i) * 4, 0, Math.cos(i) * 4], i * 0.7); for (let i = 0; i < 120 * 3; i++) W.step(DT); return W.bodies.map(b => b.p.map(v => v.toFixed(9)).join(',')).join(';'); };
+  const heap = () => { const W = Wrecks.create(flat(), { seed: 3, dents: true }); for (let i = 0; i < 12; i++) car(W, [(i % 4) * 3 - 5, 0.8 + Math.floor(i / 4) * 1.9, (i % 3) * 1.1], [Math.sin(i) * 4, 0, Math.cos(i) * 4], i * 0.7); for (let i = 0; i < 120 * 3; i++) W.step(DT); return W.bodies.map(b => b.p.map(v => v.toFixed(9)).join(',') + (b.cage ? b.cage.join() : '')).join(';'); };
   const ok = rises === 0 && deepest > -0.03 && Math.abs(up.p[1] - 2.4) < 0.15 && !lo.awake && !up.awake && far + 2.43 < 19.1 && dm < 0.08 && sp(n5) > sp(m5) && sp(m5) > 0 && sp(f5) === 0 && heap() === heap();
   check('wrecks', ok, `drop: sank ${(-deepest * 100).toFixed(1)} cm at most (< 3), energy rose ${rises} times (0); stacked: top at ${up.p[1].toFixed(2)} m (2.4), both asleep ${!lo.awake && !up.awake}; at a wall from 30 m/s: front got to ${(far + 2.43).toFixed(2)} m (wall at 19); T-bone momentum changed ${(dm * 100).toFixed(1)}% in the hit (< 8%); blast: ${sp(n5).toFixed(1)} m/s at 4 m, ${sp(m5).toFixed(1)} at 13 m, ${sp(f5)} at 30 m (out of reach); same run twice identical: ${heap() === heap()}`);
+}
+
+if (want('dents')) {
+  // a wreck hit twice by a heavy sled: at its left rear wheel, then at its right front corner. Each hit
+  // dents it where it landed; the first dent is still there after the second; nothing far from a hit moves
+  const flat = { groundAt: (x, z, o = {}) => { o.h = 0; o.gx = 0; o.gz = 0; return o; }, terrain: () => 0, collidersNear: () => [] };
+  const run = () => {
+    const W = Wrecks.create(flat, { dents: true }), b = W.add({ kind: 'car', key: 'lexus', p: [0, 0.8, 0], size: [4.86, 1.6, 1.92], m: 1950 }), out = [];
+    const local = (P) => Wrecks.rot(b.q, P).map((v, i) => v + b.p[i]);
+    const at = (l) => b.cage ? Wrecks.cageAt(b, l) : [0, 0, 0];
+    const hit = (from, dir, v) => {   // the sled meets the wreck at `from` (its coordinates), moving along dir
+      const P = local(from), d = Wrecks.rot(b.q, dir), sled = W.add({ kind: 'chunk', p: P.map((x, i) => x - d[i] * 0.6), q: b.q, v: d.map(x => x * v), size: [0.6, 0.6, 0.6], m: 4000, rMax: 0.3 });
+      for (let i = 0; i < 30; i++) W.step(1 / 120);
+      W.remove(sled);
+      for (let i = 0; i < 240; i++) W.step(1 / 120);
+      out.push({ rear: at([-1.8, 0, -0.96])[2], front: at([1.8, 0, 0.96])[2], roof: Math.hypot(...at([0, 0.8, 0])), hull: Math.max(...b.spheres.map((s, i) => Math.hypot(s[0] - b.hull[i][0], s[1] - b.hull[i][1], s[2] - b.hull[i][2]))) });
+    };
+    hit([-1.8, 0, -0.96], [0, 0, 1], 14);
+    hit([1.8, 0, 0.96], [0, 0, -1], 14);
+    return out;
+  };
+  const [a, b] = run(), same = JSON.stringify([a, b]) === JSON.stringify(run()), cm = (v) => (v * 100).toFixed(0);
+  const ok = a.rear > 0.15 && Math.abs(a.front) < 0.01 && b.front < -0.15 && b.rear > a.rear - 0.005 && b.roof < 0.05 && a.hull > 0.1 && same;
+  check('dents', ok, `hit at the left rear at 50 km/h: ${cm(a.rear)} cm in there, ${cm(Math.abs(a.front))} at the right front (0); then hit at the right front: ${cm(-b.front)} cm in there, the left rear still ${cm(b.rear)}; the roof moved ${cm(b.roof)} cm; the contacts' shape goes in by up to ${cm(b.hull)} cm; same run twice identical: ${same}`);
 }
 
 if (want('score')) {

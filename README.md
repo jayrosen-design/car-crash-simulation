@@ -23,7 +23,7 @@ There are also two game modes, with crashes worked out by the same solver:
 - **[Race](#race-game-mode):** drive it yourself, three laps of a city street circuit against seven rivals through two-way traffic, on three tracks.
 - **[Destruction](#destruction-game-mode):** drive into a busy junction (three of them) and cause as much damage as you can, Burnout-style, with gas tankers that explode.
 
-> **A teaching model.** It is not validated against physical crash tests. Use it to compare settings and see trends, not to predict real injuries.
+> **A teaching model, not a validated one.** Compared with public 56 km/h barrier tests, the Lexus's crush, stopping time and rebound fall within the scatter of real tests. Its peak deceleration is 42% too high, and the shape of the crash pulse is off for all three cars compared ([details](docs/validation.md)). Use it to compare settings and see trends, not to predict real injuries.
 
 ---
 
@@ -53,10 +53,15 @@ There are also two game modes, with crashes worked out by the same solver:
 
 ## Getting started
 
-**Open `Car Crash Simulation.html`** (the home page), **`Simulator.html`** (the simulator), **`Race.html`** (the Race game) or **`Destruction.html`** (the Destruction mode) in Chrome, Edge, Firefox or Safari. Each is a single self-contained file, so they work straight from disk (`file://`) or from any static web host, such as GitHub Pages. The one exception is the background music: it loads from `media/music/` beside them, so a page copied on its own plays without it.
+**Open `Car Crash Simulation.html`** (the home page), **`Simulator.html`** (the simulator), **`Race.html`** (the Race game) or **`Destruction.html`** (the Destruction mode) in Chrome, Edge, Firefox or Safari. Each is a single self-contained file, so they work straight from disk (`file://`) or from any static web host, such as GitHub Pages. Two things load from beside them: the background music (`media/music/`) and, in the simulator, the garage's other eight road cars (`models/`). A page copied on its own plays without music and offers the Lexus, Mustang and lab sedan.
 
 Requirements:
 - **WebGL 2.** Any desktop or laptop GPU from the last decade works; phones work but the layout is cramped.
+- **Target devices.** The frame-rate target is 60 frames a second on:
+  - a desktop or laptop with a dedicated graphics card, at the full picture;
+  - a laptop with integrated graphics from about 2018 on (the lowest computer), at 1080p with the picture adjusted;
+  - a phone or tablet from about 2020 on (the lowest phone: a mid-range Android phone, or an iPhone 11), with the picture adjusted.
+- **Picture quality** (`js/quality.js`). The picture adjusts by itself. When frames take over 19 ms on average, it goes down a step: first the ambient occlusion, reflections, motion blur and the shadows' sharpness, then the glow and the resolution (80, 65 and 50%). If all the steps in a row hardly help, the graphics aren't the slow part (a screen held at 30 frames a second, say), and the full picture comes back. In Race and Destruction, the **Picture** button on the select screen picks Auto, High or Low (on a phone it is always Auto). `?quality=auto|high|low` works on every page. Saved videos always get the full picture.
 - **An internet connection.** three.js and its Draco decoder load from the jsDelivr CDN; everything else is in the files. Saving a video also loads mp4-muxer from the CDN the first time.
 - **Optional:** WebCodecs to save videos (recent Chrome, Edge, Safari or Firefox), and WebGPU for the GPU solver.
 - **Node.js 22 or later**, only for the developer tools (physics check, single-file build, media recording).
@@ -67,14 +72,16 @@ Pick a simulation from the home page, or switch between all eight with the **Sim
 Simulator.html?preset=rigid                    56 km/h full-frontal rigid-barrier test
 Simulator.html?preset=brick                    64 km/h into a brick wall, Dramatic damage
 Simulator.html?vehicle=mustang&speed=100&angle=30
+Simulator.html?vehicle=supra                   a garage car: also civic, z350, gtr, corvette, sf90, crownvic, trx
+Simulator.html?lab=multi&aCls=civic&bCls=trx
 Simulator.html?lab=side&impactor=pole&steel=mild
 Simulator.html?solver=gpu                      the crash computed on the GPU (WebGPU); also with ?lab=
 ```
 
-For development, open `index.html` (or `game.html` for Race, `junction.html` for Destruction) instead. It loads the source files one by one, so edits show on reload. Then rebuild the single files with `node tools/build-standalone.js`. Opened from disk, `game.html` and `junction.html` run their crashes on the main thread, because the browser won't let them read their own scripts for the worker; `Race.html`, `Destruction.html` and any web server don't have that limit.
+For development, open `index.html` (or `game.html` for Race, `junction.html` for Destruction) instead. It loads the source files one by one, so edits show on reload. Then rebuild the single files with `node tools/build-standalone.js`. Opened from disk, these three run their crashes on the main thread, because the browser won't let them read their own scripts for the worker; `Simulator.html`, `Race.html`, `Destruction.html` and any web server don't have that limit.
 
 **Hosting.** The site is static and needs no build step.
-- **Vercel:** import the repository with the framework preset *Other*. `vercel.json` serves `home.html` at `/`; it loads the video and pictures from `media/` instead of embedding them, so it opens faster than the single-file home page. `.vercelignore` keeps the docs and tools off the site. It also leaves out `index.html` (the developer page), because Vercel serves a real file at `/` before it applies any rewrite, `game.html` with `media/race/`, which `Race.html` embeds, `junction.html`, and the soundtrack's MP3 sources (the pages load `media/music/*.js`). `/race` serves `Race.html`, and `/destruction` serves `Destruction.html`.
+- **Vercel:** import the repository with the framework preset *Other*. `vercel.json` serves `home.html` at `/`; it loads the video and pictures from `media/` instead of embedding them, so it opens faster than the single-file home page, and the other pages' *Home* links (which name the single file, so they work from disk) are redirected to `/`. `.vercelignore` keeps the docs and tools off the site. It also leaves out `index.html` (the developer page), because Vercel serves a real file at `/` before it applies any rewrite, `game.html` with `media/race/`, which `Race.html` embeds, `junction.html`, and the soundtrack's MP3 sources (the pages load `media/music/*.js`). `/race` serves `Race.html`, and `/destruction` serves `Destruction.html`.
 - **Other static hosts** (GitHub Pages, Netlify and others) work too: open `home.html` or `Car Crash Simulation.html`.
 
 ---
@@ -85,7 +92,7 @@ For development, open `index.html` (or `game.html` for Race, `junction.html` for
 
 | Setting (URL name) | Options |
 |---|---|
-| Vehicle (`vehicle`) | Lexus RX 350 (default), Ford Mustang GT500, Lab sedan (a simple procedural car, the physics baseline) |
+| Vehicle (`vehicle`) | Lexus RX 350 (default), Ford Mustang GT500, Lab sedan (a simple procedural car, the physics baseline), or one of the garage's eight other road cars (*More cars from the garage*; each loads when it is picked) |
 | Damage (`damage`) | *Realistic*: break limits set so a 56 km/h barrier test keeps its panels and wheels, as real cars do. *Dramatic*: limits about 3× lower, so parts fly off at moderate speeds. |
 | Speed (`speed`) | 10–150 km/h |
 | Approach angle (`angle`) | −45° to +45°: slider, or drag the blue handle behind the car |
@@ -93,7 +100,7 @@ For development, open `index.html` (or `game.html` for Race, `junction.html` for
 | Front-structure stiffness (`stiffness`) | Soft (0.6×), Standard, Stiff (1.7×) |
 | Barrier (`barrier`, `wall`) | Rigid concrete barrier, or a brick wall with weak, standard or strong mortar |
 | Restraints | Seatbelt and airbag, each on or off |
-| Physics solver (`solver`) | CPU (default), or GPU: WebGPU, experimental, rigid barrier only in the free simulator, parts stay on (see [the GPU solver](#9-the-gpu-solver-optional)) |
+| Physics solver (`solver`) | CPU (default), or GPU: WebGPU, experimental (see [the GPU solver](#9-the-gpu-solver-optional)) |
 
 ### Crash labs (`Simulator.html?lab=<id>`)
 
@@ -102,7 +109,7 @@ Each lab has its own setup panel, live readouts across the top, results and char
 | Lab (`id`) | Controls (URL names) | What it shows |
 |---|---|---|
 | Frontal overlap (`overlap`) | speed 10–50 mph (`mph`); 40% moderate or 25% small overlap (`overlap=moderate\|small`); rigid or aluminium honeycomb barrier (`barrier=rigid\|honeycomb`) | The Lexus hits a 1 m wide block with the driver's side of its front. Crash pulse; steering-column movement (flagged over 10 cm); brake-pedal, toe-pan and hinge-pillar intrusion (flagged over 15 cm); occupant injury criteria. |
-| Two vehicles (`multi`) | for each car: class (`aCls`, `bCls` = `coupe` Mustang, `suv` / `heavy` Lexus, `compact` the simple Lab sedan), mass 800–3,000 kg (`aMass`, `bMass`), speed 0–60 mph (`aMph`, `bMph`); approach angle 0–45° (`angle`) | Two cars collide in one solver. Each driver's speed change (Δv), crash pulse and injuries, momentum before and after (arrows in the scene), and where the kinetic energy went. |
+| Two vehicles (`multi`) | for each car: class (`aCls`, `bCls` = `coupe` Mustang, `suv` / `heavy` Lexus, `compact` the simple Lab sedan, or one of the garage's eight other road cars), mass 800–3,000 kg (`aMass`, `bMass`), speed 0–60 mph (`aMph`, `bMph`); approach angle 0–45° (`angle`) | Two cars collide in one solver. Each driver's speed change (Δv), crash pulse and injuries, momentum before and after (arrows in the scene), and where the kinetic energy went. |
 | Side impact (`side`) | a 1,900 kg SUV-height barrier trolley at 37 mph or a rigid 254 mm pole at 20 mph (`impactor=mdb\|pole`); mild or hot-stamped B-pillar steel (`steel=mild\|uhss`); curtain airbag (`curtain`) | B-pillar and door intrusion (flagged over 15 cm), timed against the curtain airbag's deployment; the side-impact dummy's rib deflection, pelvis force and HIC36. |
 | Whiplash sled (`whiplash`) | striking-car speed 20–30 mph (`mph`); head-restraint backset 0–12 cm (`backset`) and height −12 to +4 cm (`height`) | A sled pulse pushes the seat and a 24-vertebra spine bends. Head-restraint contact time (70 ms or less passes), upper-spine (T1) acceleration (9.5 g or less), NIC, neck extension. |
 | Occupant restraints (`restraint`) | unbelted, plain 3-point belt, or belt with pretensioner, load limiter and airbags (`restraint=none\|belt\|full`) | A 35 mph rigid-barrier crash with its three collisions on a timeline (vehicle, occupant, organs); HIC and chest compression; all three restraint options compared on the same crash; the head's path; brain and heart movement. |
@@ -117,7 +124,7 @@ Every simulation runs through the same four stages, shown in the top bar.
 1. **Setup.** Choose the settings. Readouts show the kinetic energy, the equivalent drop height and the momentum.
 2. **Approach.** The car drives itself onto the approach line: a PID speed controller and pure-pursuit steering. It starts slightly off-line so you can watch the controllers correct. **Emergency stop** cuts the drive and brakes hard; if the car stops short, the test is aborted.
 3. **Impact.** The crash is computed in 0.1 ms steps, with the live state on screen: 1–2 s for a rigid barrier, a few seconds for the brick wall or two cars. Emergency stop cancels the computation.
-4. **Playback.** A slow-motion replay with a scrubber. Space plays or pauses; the arrow keys step 1 ms (10 ms with Shift).
+4. **Playback.** A slow-motion replay with a scrubber. Space plays or pauses (on a focused button it presses that button); the arrow keys step 1 ms (10 ms with Shift).
    - **Bullet-time** (the default speed) follows the crash pulse. It runs at 1/4× into the crash, slows smoothly to 1/40× around the peak deceleration, and speeds up to real time for the rebound and falling debris. A 2 s barrier crash replays in about 7 s.
    - **Fixed speeds** from 1/40× to 1× are in the same menu.
 
@@ -135,6 +142,7 @@ In playback:
   - vehicle metrics;
   - what came off;
   - charts. Click a chart to jump to that moment.
+- **Compare two tests.** **Keep as baseline** holds a barrier test's results. Later tests show its curves as dashed lines on the charts (all but the energy chart) and the difference on every row, until **Clear baseline**.
 - **Re-run the dummy.** Change the seatbelt, airbag, curtain airbag or restraint system to replay the same crash with different restraints.
 - **After the crash.** If the crash crushed the radiator, steam vents. If it drove the engine back into the firewall, the engine bay catches fire. This plays in real time once the replay reaches its end; **Show the aftermath** in the results jumps there.
 
@@ -148,7 +156,7 @@ In playback:
 
 ## Race (game mode)
 
-<a href="https://car-crash-simulation.vercel.app/#games"><img src="media/readme/race.jpg" width="640" alt="The website's Race card: a takedown in the city, the specs, and its buttons, Play Race and Watch the trailer"></a>
+<a href="https://car-crash-simulation.vercel.app/#games"><img src="media/readme/race.jpg" width="640" alt="The website's Race card: a Ferrari and a Ram pickup side by side in the city, the specs, and its buttons, Play Race and Watch the trailer"></a>
 
 `Race.html` puts you behind the wheel: three laps of a city street circuit against seven rivals, through traffic going both ways, in the spirit of arcade street racers. There are three tracks, each at its own time of day. A crash is worked out by the same lattice solver as the simulations, starting from your car's real position, speed and spin at the moment of impact. While it computes in the background, a slow-motion crash camera plays it back. Open it from the home page, the **Simulation** menu in the simulator, or `/race` on the website. For development, open `game.html`.
 
@@ -183,7 +191,7 @@ Controllers work through the Gamepad API's standard mapping, with rumble where t
 
 - **The garage: twelve vehicles** (`js/garage.js`; the design is in [docs/garage-gdd.md](docs/garage-gdd.md)), all from downloaded 3D models:
   - **Ten road cars**: the Lexus RX 350, Ford Mustang GT500, Honda Civic Type R, Toyota GR Supra, Nissan 350Z, Nissan GT-R Nismo, Chevrolet Corvette Stingray (C7), Ferrari SF90 Stradale, Ford Crown Victoria Police Interceptor (in its black-and-white livery, light bar and all) and Ram 1500 TRX. Each was split into its panels, glass and lamps by `tools/export-car.py`, so they all crash on the same lattice: they crumple, shed panels and wheels, and break their glass. Each is tuned to the real car's top speed and 0–100 km/h time (the TRX with its 190 km/h speed limiter).
-  - **The Ducati Hypermotard** leans into corners (as the cornering force asks, up to 55°) and lifts its front wheel under hard acceleration. Its rider is a posed human figure. Its crash is rigid: the mirrors and exhaust come off and the rider is thrown.
+  - **The Ducati Hypermotard** leans into corners (as the cornering force asks, up to 55°) and lifts its front wheel under hard acceleration. Its rider is a posed human figure. In a crash the mirrors and exhaust come off, and the rider is thrown as a jointed body: eleven segments with a man's published masses \[[80](#ref-80)\], and joints that stop where a person's do.
   - **The Type 87 Reconnaissance Vehicle** (a six-wheeled armoured car, 15 t) is governed to 100 km/h, turns on the spot and shoves cars aside. Cars don't hurt it and walls only a quarter as much; worn out, it stalls for 1.5 s instead of crashing. It races unranked: no place and no best score, and its race ends when the last rival finishes.
   - **The Osprey drone** is the camera crew's: it isn't driven (it's in the garage list, out of the select screens).
 - **Car select.** A lineup of all twelve runs across the bottom of the screen: each vehicle's rendered side view (its own model in its signature paint, `models/sides.js` from `tools/render-sides.py`), all to one scale over a metre ruler: click one, or step through with ← →. Its card shows the name and class, mass and size, the real car's top speed and the modes. All twelve share one palette of eighteen paints in one order; each starts in its signature paint (the Lexus and Mustang in crimson red) and keeps the one you pick for it. The vehicle waits on the street past the start line, facing the camera, while you choose; a model not loaded yet waits until you stop on it for 0.25 s.
@@ -196,7 +204,7 @@ Controllers work through the Gamepad API's standard mapping, with rumble where t
   - **Harbour at night** (`harbour`): flat and fast, two long straights past a container quay (174 containers, stacked) with gantry cranes and dark water, a chicane, low sheds and warehouses (none over 43 m), half the windows lit, stars and a moon; 1.63 km, three jumps.
   - **Hillside at noon** (`hillside`): sweeping bends (60 m radius and up) over four big hills (up to 9 m), low buildings (none over 23 m), grass and parks with 1,427 trees, under a high sun; 1.84 km, two jumps.
   - Each is a set of corners, hills, ramps, building heights, open lots and a time of day; the city, its streets and its props are generated from them as for downtown.
-  - **Frame time** (development machine, 12 s flat out with boost): the harbour p95 16.9 ms, the hillside p95 17.1 ms.
+  - **Frame time** (development machine, 12 s flat out with boost): the harbour p95 17.0 ms, the hillside p95 16.8 ms.
 - **The circuit** (downtown). A 1.47 km loop through a generated city: six corners from a fast sweeper to tight right-angles, four lanes (two each way) with pavements, guard rails along the kerbs (open at the side streets, so you can't drive off into the blocks between the streets), street lights, trees and closed side streets, rolling hills on three stretches and three jump ramps across the street. Three laps take the fastest rival about 3 minutes (3:06 in the AI-only test race). The same seed always gives the same city (`?seed=<n>` for another one).
 - **Eight cars.** You start sixth on the grid, against seven rivals in the Lexus and Mustang and three of the garage's cars (the Toyota GR Supra, the Honda Civic Type R and the Ram 1500 TRX), each with a name, a paint colour, a skill level and an aggression level. The traffic drives the Lexus and Mustang.
 - **Traffic, both ways.** Cars keep to their lanes and follow the car ahead with the Intelligent Driver Model \[[77](#ref-77)\]: $\dot v = a\big[1 - (v/v_0)^4 - (s^*/s)^2\big]$, $s^* = s_0 + vT + \frac{v\,\Delta v}{2\sqrt{ab}}$. Here $s$ is the gap to the car ahead and $\Delta v$ the closing speed. The game uses $a = 1.6$ m/s², $b = 3$ m/s², $s_0 = 4$ m, a time gap $T = 1.4$ s, and cruising speeds $v_0$ of 13–19 m/s (47–68 km/h). They are added ahead of you (a car every 150–260 m in each lane, sparser with the race than oncoming) and removed behind you, so there is traffic wherever the race is, but not so much that it's a wall. They move on rails until something hits them, then become free cars that brake to a stop.
@@ -207,6 +215,7 @@ Controllers work through the Gamepad API's standard mapping, with rumble where t
   - **Out of control.** A full slam takes the rival's steering away for 0.4–1 s, and for a second any solid touch (1.5 m/s) wrecks it.
   - **Takedowns.** A rival that wrecks within two seconds of your hit is yours: a wall, traffic or another car at over 7 m/s, a crash anyway, or a spin past 60°. It counts half a second later, and is lost if you crash first. Two within 1.5 s are a double; three or more within 30 s a spree.
   - **The takedown camera.** A takedown at speed is watched like your own crash: the world steps back to just before the hit, and the rival (and the car it hit, if it's a car) goes through the crash solver, so it crumples, sheds parts, breaks its glass and rolls. The camera circles it in slow motion while the race runs at 3% speed with your car holding its line at part throttle, so there's nothing to steer. The camera stays on the rival, eased, and glides round a building in its way. The takedown counts (and says so) as it starts. It lasts about 4 s, never more than 4.5 s; a fresh press of the gas (or Enter) skips it after 0.6 s. Then the race carries on from where you were, and the wrecked rival rejoins 30 m back.
+  - **Rivals that wreck near you.** When a rival crashes within 70 m of the camera by itself, the race doesn't stop for it, but the car bends all the same. The hit goes through the crash solver in the background, from the rival's speed and angle just before it touched. The rival is then drawn with the solver's crushed shape at the place the race has it, trailing smoke (and flames above 90 km/h). Parts and glass come off where the car is at that moment and stay on the road. A car the rival hit stays bent until it is out of sight. It costs little: the 95th-percentile frame was 12–17 ms with a full field and traffic on the development machine, against 9–12 ms without.
   - **Psyche-outs.** A rival that wrecks with no contact while you're tailgating it (within 7 m, in the last second) is a takedown too.
   - **Takedown denied.** A rival you slammed that touches something and comes through its two seconds.
   - **Rivals fight back.** From 10 s into the race, the aggressive ones pick fights (`ai.js`), at most two at a time and none while you're a ghost after a respawn. A rival picks a car within 30 m, you first: it catches up through the traffic (or eases off to let you come alongside), takes a lane next to you on the clearer side, swings out and steers into you for up to 1.2 s, then cools down (longer after a slam that landed, shorter the more aggressive it is). It stands down when it hits anything else. Aggressive rivals also move across to block you when you're catching them from close behind. Rivals fight each other the same way. Each slam you land on a rival makes it more aggressive.
@@ -235,11 +244,12 @@ Controllers work through the Gamepad API's standard mapping, with rumble where t
 - **Collisions** (`js/race/world.js`). Cars are oriented boxes, tested against each other and the city's buildings, barriers and trees with the separating-axis test \[[78](#ref-78)\]. They're resolved with impulses, with restitution and friction \[[7](#ref-7)\].
 - **Hills and flight** (`js/race/world.js`). The ground is a height field: smooth hills $h(x,z) = \sum A\,e^{-r^2/2\sigma^2}$ plus the ramps' profiles on the street. Everything stands on it: street, pavements, buildings and props.
   - **On the ground.** A car follows the surface under its centre of gravity. Gravity pulls it along the slope, $\mathbf a = -g\,\nabla h$.
+  - **Kerbs.** Each wheel rides up over the 8 cm kerb strip (it meets the edge ahead of its hub, as a round tyre does). The body follows on its springs, a 3.2 Hz bounce at 0.35 of critical damping, and tilts toward the wheels still down. You see it, hear a thump and feel it in the pad. The car's path isn't changed.
   - **Taking off.** A car leaves the ground when the surface falls away faster than gravity can pull it down: $(v_y - \dot h)/\Delta t > g$, where $\dot h$ is the vertical speed the ground asks for. That happens at a ramp's lip, or over a crest when $v^2\kappa > g$.
   - **In the air.** It flies ballistically without grip and lands where it meets the ground again. The nose follows the flight path.
   - **Catching up with the ground.** On the ground, the vertical speed the surface asks for is the height it gained in one step, $\dot h = (h - y)/\Delta t$. That is held within 2 m/s of the slope's own rate, $\nabla h\cdot\mathbf v$. Without the limit, a car meeting a ramp's side or lip at an angle was asked to make up the whole step at once: 1.4 m in 1/240 s is 336 m/s upward, and cars were thrown hundreds of metres into the air. `destruction-check.js ramps` drives a car onto Race's first ramp and the junction's ramp from every side (60, 140 and 260 km/h; −80° to 80°; across the whole street): the highest any car goes is 8.7 m above the ground (the check allows 12).
 - **Props** (`js/race/props.js`). Each prop is a rigid box with a position, velocity, orientation (quaternion) and spin, stepped at 120 Hz.
-  - **Contacts.** Its corners meet the ground and the buildings with impulses (bounce and friction), and props push each other apart as spheres.
+  - **Contacts.** Its corners meet the ground and the buildings with impulses (bounce and friction). Props meet each other as boxes: the way of least overlap out of 15 separating axes, with the touching face clipped to up to eight points. A car is up to three boxes (the cabin, the bonnet and the tail, from the outline of its top) that props can land on. All of a step's contacts are solved together in eight rounds, so crates stack and a toppled street light comes to rest across a roof. What lies on something wakes when that moves.
   - **Struck by a car.** The two exchange momentum along the contact normal, $J = (1+e)\,v_\text{rel}/(1/M + 1/m)$, turned toward the side the prop was struck on. The prop also gets a kick upward and a spin.
   - **Poles.** Street lights and signal posts topple away from the car instead.
   - **Sleep.** A prop at rest sleeps and costs nothing until it is hit again.
@@ -251,22 +261,23 @@ Controllers work through the Gamepad API's standard mapping, with rumble where t
 - **The crash camera** (`js/race/crash.js`).
   - **Hand-over.** The world steps back one tick, to just before the cars touched. Each car involved goes to the crash solver with its pose, velocity and yaw rate; a car in the air (off a ramp or a crest) also with its height over the ground, vertical speed, pitch and roll, so the crash starts in the air.
   - **The street.** Nearby buildings, barriers and trees become a `world` barrier: boxes and cylinders combined into one distance field, with horizontal normals.
-  - **On a hill.** The solver's ground is flat, so a crash on a hill runs at height 0 and is drawn raised to the ground's height at the impact. That applies to the cars, the parts that come off and the sparks.
-  - **The worker.** The solver runs in a Web Worker built from the physics scripts' own text, so it also works from a file opened from disk. Without a worker, it runs on the main thread a few milliseconds per frame.
+  - **On a hill.** The ground within 40 m goes to the solver as a grid of heights, 0.5 m apart (`world.ground`), measured from the ground's height at the impact. Contacts and friction then act along the slope's own normal, so the wreck and its parts end up lying on the hill. Where the ground is level (within 2 mm) no grid is sent and the crash runs as on flat ground.
+  - **The worker.** The solver runs in a Web Worker built from the physics scripts' own text, so it also works from a file opened from disk. Without a worker, it runs on the main thread a few milliseconds per frame. If the worker or the graphics card stops part way through a crash, the main thread solves the crash again and carries on from the last frame that arrived.
   - **Streaming.** The worker sends what it has computed so far: node positions, plastic strain, parts that came off and glass as it breaks. A pane is published only once the next frame confirms it, so the list matches the full run's.
-  - **CPU or WebGPU.** The **Crash physics** button on the select screen (also `?solver=gpu|cpu`, remembered in the browser) picks the solver. On WebGPU the lattice is solved on the graphics card ([section 9](#9-the-gpu-solver-optional)), on the main thread, with the street's boxes, posts, moving boxes and roofs. Parts don't come off on the GPU. Without WebGPU the button says so and the CPU worker is used, as it is for a street with more than 160 shapes.
+  - **CPU or WebGPU.** The **Crash physics** button on the select screen (also `?solver=gpu|cpu`, remembered in the browser) picks the solver. On WebGPU the lattice is solved on the graphics card ([section 9](#9-the-gpu-solver-optional)), on the main thread, with the street's boxes, posts, moving boxes and roofs. Without WebGPU the button says so and the CPU worker is used, as it is for a street with more than 160 shapes.
   - **Playback** never gets ahead of the newest frame. It runs at 1/4× before contact and 0.08× just after, then speeds up to real time by 0.8 s. It ends 1.25 s after contact (accelerate to skip).
   - **Timing.** The first deformed frame shows within about 0.15 s of the impact, and you're back on the road about 4 s later.
   - **No stall at the first break.** At load, each car model breaks once out of sight: a panel, a side window, a lamp and the windshield's crack overlay. Each piece is drawn once, not just compiled, because Chrome's Direct3D backend finishes a shader only at its first draw. In testing this removed a 50–140 ms freeze when the windshield first cracked; no crash-camera frame now takes more than about 35 ms.
-- **Smoke and fire** (`js/race/smoke.js`). From the first impact of your crash or a takedown at 30 km/h and up, dark smoke pours from each crashed car's engine bay and follows it as it moves; from 90 km/h (70 km/h for a takedown) flames burn there too, with embers and a flickering light. A puff of dust and smoke marks the hit. It runs on the crash's slow-motion clock and uses the simulator's fire sprites. It stops when you're back on the road, and drifts away.
+- **Smoke and fire** (`js/race/smoke.js`). From the first impact of your crash or a takedown at 30 km/h and up, dark smoke pours from each crashed car's engine bay and follows it as it moves; from 90 km/h (70 km/h for a takedown) flames burn there too, with embers and a flickering light. A puff of dust and smoke marks the hit. It runs on the crash's slow-motion clock and draws lit smoke, dust and flame sprites from a fixed pool. It stops when you're back on the road, and drifts away.
+- **Driving effects.** Sliding tyres smoke and leave rubber on the road, boost lights the exhausts, and metal dragged along a wall or the road throws sparks and scores it. A hard hit knocks the camera for about a third of a second, never when the system asks for reduced motion.
 - **Highlights** (`js/race/game.js`). The race is recorded as it's drawn: each car's pose, your crash and a takedown's wreck as frames of their crashes, and the props that moved, the last 6 s at a time. A moment (a takedown, your crash, more than a second in the air) keeps the 4 s before it and 1.6–4.2 s after as a clip, at most eight (moments that overlap share one). From the results they play back filmed from the drone: following the action from above, drifting round it, a little unsteady, with the smoke again. A click on the bar, Enter or Space skips to the next clip; Esc ends it.
 - **Rendering** (`js/race/render.js`). Rivals and traffic are instanced copies of the two car models, one draw call per material. Your car is the simulator's deformable model, so the crash's damage shows on the same mesh you drove.
   - **Street surfaces.** Road, pavements, kerbs and walls use photographed CC0 textures from Poly Haven, with normal and roughness maps.
   - **Facades.** Windows, floors and shop fronts are drawn by a shader over the wall textures, with some windows lit.
-  - **Time of day.** `RaceRender.lookFor(level.look)`: dusk, night (`RaceRender.NIGHT`: a starry sky with a moon, the city's glow on the horizon, the street lights' pools doing the work) or day (the street HDRI, no glows or bloom).
+  - **Time of day.** `RaceRender.lookFor(level.look)`: dusk, night (`RaceRender.NIGHT`: a starry sky with a moon, the city's glow on the horizon, the street lights' pools doing the work) or day (the street HDRI, no lamp glows).
   - **Dusk.** The same time of day as Destruction (`RaceRender.DUSK`): a low orange sun and a violet sky, a procedural sky and environment map for the reflections, more windows lit. A sun shadow map follows the car.
   - **Chase camera.** A vehicle over 5.4 m long or 2.05 m tall is followed from further back and higher (the Ram TRX a little, the Type 87 most), so the road shows over it; the cars are followed as before. The same in Destruction.
-  - **Lights.** Pools of light under the street lights. Every car's headlights and tail lights glow (camera-facing sprites, placed on each model's own lamps), and a selective bloom makes them and the lit signs shine. The bloom is off on touch screens.
+  - **Lights.** Pools of light under the street lights. Every car's headlights and tail lights glow (camera-facing sprites, placed on each model's own lamps), and the finishing pass (`js/post.js`) makes them and the lit signs shine. At dusk and night the streets are wet and mirror the lights, and lit windows show rooms. All of this is off on touch screens.
   - **Guard rails.** Instanced rails along both kerbs.
   - **The other tracks' dressing.** The harbour's container stacks are one instanced set (colliders too), its gantry cranes carry glowing red lights, and its water is dark with a soft sheen and a ripple normal map. The hillside's open ground is grass; its park trees (away from the road) use a coarser crown than the street's (560 triangles rather than 1,260).
   - **Frame time.** About 16.7 ms per frame on the development machine (95th percentile 17 ms) with the dusk lighting, rails, light pools and bloom.
@@ -284,14 +295,19 @@ node tools/headless-check.js world      the crash solver's world barrier
   - **the cars:** the car-select screen's figures (`RaceCar.measure`): 0–100 km/h, top speed, braking and cornering grip are in plausible bands, and boost raises the top speed. A head-on into a wall is a crash and a shallow scrape isn't;
   - **the garage's road cars** (`car-<key>`): each against the real car: top speed within 4%, 0–100 km/h within 10% (and cornering grip within 0.04 g where a target gives one), and boost faster;
   - **the rigs:**
-    - `rig-ducati`: 0–100 km/h in 3.0–3.6 s, top 221–239 km/h, a lean of atan(ay/g) in a steady turn, a wheelie that comes and settles, nothing NaN after a hard slalom;
+    - `rig-ducati`: 0–100 km/h in 3.0–3.6 s, top 221–239 km/h, a lean of atan(ay/g) in a steady turn, a wheelie that comes and settles, nothing NaN after a hard slalom or on the street;
     - `rig-osprey`: hovers at 0.60 m (within 2 cm), follows the hills within 0.1 m, never airborne over the ramps, slides more than the Lexus, top 135–145 km/h;
     - `rig-hop`: hopping clears a stopped Lexus and a 1.1 m barrier but still hits a post, and the cooldown holds;
     - `rig-type87`: top 96–104 km/h, a 90° turn on the spot in 1.5–4 s, a stopped Lexus shoved over 3 m with over 70% of the speed kept, the right reach after a change of vehicle;
     - `rig-armour`: no damage from cars, a quarter from walls;
-    - `rig-crash`: the motorcycle at 100 km/h into a parked car throws its rider and parts and stays above the ground, the same twice, in under 40 ms; at 230 km/h it isn't capped; the drone loses all six arms;
+    - `rig-crash`: the motorcycle at 100 km/h into a parked car throws its rider and parts and stays above the ground, the same twice, in under 40 ms (the best of twenty runs); at 230 km/h it isn't capped; the drone loses all six arms;
+    - `rig-rider`: the thrown rider at 60–230 km/h on an open road and into a car, a wall and a glancing wall gains no energy, holds together and comes to rest; as drawn, every joint stays inside its limits, knees and elbows bend one way only, he stays above the ground, and the fall is the same twice to the bit;
   - **near misses:** passing within 1.2 m counts (0.8 and 1.1 m) and 1.5 m doesn't;
+  - **laps and order** (`progress`): crossing the line counts a lap once, reversing over it doesn't, and a car put back on the road keeps its place;
+  - **kerbs:** crossing one at 40 km/h lifts the body 1–8 cm and it settles again, a faster strike hits harder, driving in the lane never strikes one, and the car's path stays the same to the bit;
   - **score:** `score.js` on its own: near misses chain (and a crash loses the chain), the runs pay nothing before their minimum and then the metres before too (and the boost likewise), and bank when they end; takedown points add up; the breakdown sums to the score;
+  - **slope:** the Lexus hits a wall at 60 and 100 km/h on the tracks' steepest crest and steepest slope and on Main St. The wreck's lowest point ends within 5 cm of the surface (measured: 0.2 cm at most) without gaining energy, and level ground gives the same crash to the bit as no height grid;
+  - **stack:** a street light toppled onto a parked car comes to rest across it, no more than 2 cm deep, and falls when the car drives off; three crates stand on each other and come down when a car drives into them;
   - **props:** each kind (trees included) is driven into on its own. It must be knocked more than 3 m (the poles past 45°), with no crash, the car less than 8 km/h slower, and the prop settled again within 12 s;
   - **jump:** airtime off the first ramp from 144 km/h (0.8–1.6 s, and it lands), less from 43 km/h; over the steepest crest none at 108 km/h, but a take-off at 216 km/h;
   - **damage:** a scrape is free, an 8 m/s nudge into a car costs under 3%, a 13 m/s wall 12–35%, and 28 m/s is a wreck;
@@ -308,9 +324,10 @@ node tools/headless-check.js world      the crash solver's world barrier
   - a one-cylinder world reproduces the pole barrier exactly;
   - a box wall agrees with the rigid barrier (peak deceleration and crush), also when turned 30°;
   - glass streamed live matches the batch result;
-  - two cars at 160 km/h stay finite and gain no energy.
+  - two cars at 160 km/h stay finite and gain no energy;
+  - a takedown's start, tumbling 0.35 m up, on open road and over a low barrier, gains no energy (`world-takedown`).
 - **`destruction-check.js ramps`** also covers Race's first ramp: no car driven onto it from any side flies more than 12 m above the ground.
-- **In the browser,** `game.html?test=wall150`, `?test=headon` and `?test=takedown` run scripted crashes and a takedown. The results go in `window.__race.test`: time to the first frame, frame times, the respawn time and the parts that came off, and the slams, takedowns and denials. `?worker=0` forces the main-thread fallback.
+- **In the browser,** `game.html?test=wall150`, `?test=headon`, `?test=takedown` and `?test=rival` run scripted crashes, a takedown, and a rival driving into a building ahead of you. The results go in `window.__race.test`: time to the first frame, frame times, the respawn time and the parts that came off, and the slams, takedowns and denials. `?worker=0` forces the main-thread fallback.
 
 ---
 
@@ -355,7 +372,7 @@ On a touch screen the Race game's buttons appear. Boost turns into **BOOM** once
   - **Boulevard at noon** (`boulevard`): towers up to 168 m (half the buildings over 50 m), 21 buses among 141 vehicles and one tanker. Targets $250k / $800k / $1.5M.
   - **The targets** come from the scripted attempts (`junction.html?level=<key>&test=plain|tanker|ramp`): docklands $1.8M, $2.2M and $9.0M, boulevard $0.77M, $1.15M and $1.77M; the ramp's ×4 is the way to gold.
 - **The junction: "Crossroads at dusk"** (`js/destruction/junction.js`).
-  - **Main St.** Two lanes each way. You start 340 m from the junction, at the top of a gentle hill (9 m of drop), standing on the hill's surface with its slope. The street is flat within 75 m of the junction, because the crash solver's ground is flat.
+  - **Main St.** Two lanes each way. You start 340 m from the junction, at the top of a gentle hill (9 m of drop), standing on the hill's surface with its slope. The street is flat within 75 m of the junction.
   - **Harbor Blvd.** It crosses with three lanes each way and a painted median. It is on green for the whole run-up. Main St is on red, with a queue waiting on the far side.
   - **The corners.** A gas station with four pumps under a lit canopy and two cars parked at the pumps. A bus stop, and a café with tables and shop windows. A roadworks yard. Traffic lights on every corner, showing red to Main St and green to Harbor Blvd.
   - **The ramp.** A roadworks ramp in the right lane, 2 m high, with its lip 55 m before the junction. Taken fast, it throws you into the traffic in the air: in the scripted ramp attempt, at 136 km/h, the car is still airborne when it hits the tanker.
@@ -366,7 +383,7 @@ On a touch screen the Race game's buttons appear. Boost turns into **BOOM** once
   - **Noticing wrecks.** They see a wreck in their lane only within their own attention distance: 6–18 m for most of them, 18–34 m for the rest. They brake no harder than 5.5 m/s², so many run into the pile.
   - **The countdown** runs on the junction's own clock. Every attempt reaches "Go" with the traffic in exactly the same places.
 - **Boost** starts full. It is spent while held, and there are no near misses to refill it. What's left at the impact feeds the Crashbreaker.
-- **The crash.** The first hit that would cost a Race car 6% of its health or more is the crash; a light scrape isn't.
+- **The crash.** The first contact with another vehicle at more than 2 m/s is the crash. Against anything else, it is a hit that would cost a Race car 6% of its health or more; a light scrape isn't. For the tank, it is any hit on something else at more than 4 m/s.
   - **Slow motion.** As in Race, the cars go back one step and the crash solver takes them, with the same slow-motion playback.
   - **The junction keeps time with it.** It runs on at the playback's pace, so the cross traffic moves in slow motion too.
   - **Your car and a car you hit** are both lattices in the solver.
@@ -417,7 +434,11 @@ On a touch screen the Race game's buttons appear. Boost turns into **BOOM** once
   - **Contacts.** Against the ground (the hill and the ramp), the buildings and posts, other wrecks, and the vehicles still driving (boxes moving on their lanes). They are solved by sequential impulses, 8 passes, with restitution, Coulomb friction and a little positional correction (Baumgarte 0.25).
   - **Sleep.** A wreck that stays still for 0.6 s sleeps until something hits it.
   - **Kinematic bodies.** The two cars inside the crash solver have kinematic stand-ins that push the wrecks but aren't pushed.
-- **Damage.** The approach speed of each touch along the contact normal, with the bounce, and against another wreck the share by mass, goes through the Race game's damage curve, $\max(0,\ \Delta v - 2.5)^2/650$. That is scaled by 1.6, since this is a game about damage. Within 0.15 s only the worst touch counts. Where a vehicle was hit (front, rear, either side, roof) dents it on screen.
+- **Damage.** The approach speed of each touch along the contact normal, with the bounce, and against another wreck the share by mass, goes through the Race game's damage curve, $\max(0,\ \Delta v - 2.5)^2/650$. That is scaled by 1.6, since this is a game about damage. Within 0.15 s only the worst touch counts.
+- **Dents.** Each wreck's box carries a cage of 10 × 3 × 4 points. A hit pushes the points around it in along the contact normal, 3.5 cm for each m/s above 2.5 m/s, up to 60 cm a hit, and they stay in. A second hit adds a second dent.
+  - The model is bent by the cage: traffic in the vertex shader (one texture holds every wreck's cage), and the cars that went through the crash solver by moving their lattice nodes on from its last frame.
+  - The contact spheres go in with the metal, so wrecks also pack closer where they're crushed.
+  - The depth is a rule of thumb. It takes no energy from the hit, and the metal doesn't push back.
 - **Explosions.** Each pushes every wreck within its radius $R$ away from a point 1.2 m below the blast, with a strong lift, and a little off-centre so it spins. The speed it gives a 1.5 t car at distance $d$ is $v_0(1 - d/R)^2$, less for heavier ones, by $(m/1500)^{-0.35}$. That is exaggerated: a car 4 m from a tanker flies about 8 m up. It also adds $1.3(1 - d/R)^2$ to their damage. Traffic within the radius is wrecked, and props are flung.
 
   | Blast | Radius | Push |
@@ -437,11 +458,11 @@ On a touch screen the Race game's buttons appear. Boost turns into **BOOM** once
   - **Dusk.** A low orange sun down Harbor Blvd and a violet sky, through the renderer's `look` option. More windows are lit, and there are neon signs, pools of light under the street lights, steam from manholes, and headlights and tail lights on the traffic.
   - **The heavy vehicles.** The bus, truck and tanker are built from boxes and cylinders, one instanced set each.
   - **Dents.** Every instanced vehicle has per-instance crush amounts that a vertex shader applies: the end that hit something pushed back, a side pushed in, the roof flattened. A burnt wreck turns black.
-  - **Effects.** Explosions (fireball, smoke column, shockwave over the ground, flash, embers, scorch marks) and burning wrecks are camera-facing sprites. Each particle is a function of the time since it started.
+  - **Effects.** Explosions (fireball, smoke column, shockwave over the ground, flash, embers, scorch marks) and burning wrecks are camera-facing sprites. A fireball burns out into a smoke column, with a ring of dust over the ground and burning debris; sliding wrecks spark and score the road.
   - **Lights.** A fixed pool of four point lights (two on touch screens) follows the brightest fires and blasts. Adding a light would rebuild every shader.
-  - **Bloom and shake.** A selective bloom (the simulator's) makes fire, sparks and neon glow. It's off on touch screens. Camera shake follows the blasts.
+  - **Bloom and shake.** The finishing pass (`js/post.js`) makes fire, sparks and neon glow. Flames partly cover what is behind them, so a big fireball stays orange instead of turning white. The pass is off on touch screens. Camera shake follows the blasts.
   - **Warm-up.** Every effect is drawn once at load.
-  - **Frame time.** In the single file, every stage of an attempt runs at 16.7 ms per frame (95th percentile 17 ms, longest 18 ms after the countdown) on the development machine. The number of compiled shaders is the same after a tanker explodes as at the start.
+  - **Frame time.** In the single file, every stage of an attempt runs at 16.7 ms per frame (95th percentile 17 ms, with one or two 33 ms frames at the impact) on the development machine. The number of compiled shaders is the same after a tanker explodes as at the start.
 
 ### Checks
 
@@ -463,6 +484,7 @@ node tools/headless-check.js world      includes the solver's moving boxes, roof
     - a T-bone changes its momentum by under 8% (ground friction included);
     - a blast pushes harder near it and not at all beyond its radius;
     - runs are deterministic;
+  - **the dents:** a wreck hit at the left rear at 50 km/h is dented there and not at the right front; hit again at the right front, it's dented there too and the first dent stays; the roof keeps its shape; a rerun is identical;
   - **the score:** what's shown is what was paid; multipliers; the totalled bonus; a tanker alight at a third of its damage.
 - **`world-moving`** in `headless-check.js`:
   - a box at 15 m/s into a car's side carries it off at its speed;
@@ -473,7 +495,7 @@ node tools/headless-check.js world      includes the solver's moving boxes, roof
 - **In the browser,** `junction.html?test=plain|tbone|tanker|ramp` runs a scripted attempt: full throttle down the left lane without boost, the same with the Crashbreaker, boosting from the start, or boosting over the ramp. The results go in `window.__destruction`: the total and ledger, the pickups and explosions, frame times by stage, and how the wrecks carried on from the solver's last frame (4 cm and no change of speed in the first 60 ms). `?worker=0` forces the main-thread crash solver.
 - **Not verified:**
   - **Hardware:** a real Xbox controller, and a real phone. The touch buttons were tested with simulated taps at phone size.
-  - **The pile-up's physics:** it is a game's rigid-body model, not the crash solver. Wrecks dent by shader, not by deforming.
+  - **The pile-up's physics:** it is a game's rigid-body model, not the crash solver, and its dents follow a rule, not the metal's strength.
 
 ---
 
@@ -481,7 +503,7 @@ node tools/headless-check.js world      includes the solver's moving boxes, roof
 
 ### Principles
 
-- **Offline integration, slow-motion replay.** A crash pulse lasts about 100 ms and needs sub-millisecond steps to resolve; no browser can do that in real time for thousands of springs. So the impact is integrated ahead of time in short time slices, recorded, and then replayed and interpolated at any speed, like high-speed crash-test footage.
+- **Offline integration, slow-motion replay.** A crash pulse lasts about 100 ms and needs sub-millisecond steps to resolve; no browser can do that in real time for thousands of springs. So the impact is integrated ahead of time, in the background, recorded, and then replayed and interpolated at any speed, like high-speed crash-test footage.
 - **Physics without the DOM.** The physics, occupant, guidance and fire-rule modules have no dependencies and run identically in the browser and in Node. The headless check runs the same code as the page.
 - **Plain classic scripts.** Every module is a classic script that sets one global (e.g. `CrashPhysics`) and also exports itself for Node. Classic scripts load from `file://`, where browsers block ES-module imports, so the app works opened straight from disk. Only three.js is an ES module, loaded from a CDN through an import map.
 - **Single-file builds.** `tools/build-standalone.js` inlines every script, and for the home page every picture and the video, into one HTML file each.
@@ -572,7 +594,9 @@ sequenceDiagram
   end
 ```
 
-The impact computation is time-sliced. `sim.advance(budgetMs)` runs substeps until its wall-clock budget is spent, then returns, so the page keeps drawing and stays responsive. Emergency stop can cancel it. With the GPU solver the steps run in the background, and `advance` only reports progress.
+The impact computation runs in a Web Worker (`js/crash-worker.js`), so the page keeps drawing at full rate. The worker is built from the physics scripts' own text and runs the same code on the same input, so the result is the same to the bit. It posts the car's position as it goes, and the whole result at the end. Emergency stop ends it. If the worker fails, the page solves the run itself.
+
+Opened from disk, `index.html` can't read its own scripts for a worker (`Simulator.html` can). There the computation is time-sliced on the page: `sim.advance(budgetMs)` runs substeps until its wall-clock budget is spent, then returns. `?worker=0` forces this. With the GPU solver the steps run on the graphics card, and `advance` only reports progress.
 
 ### The crash result
 
@@ -689,7 +713,7 @@ The structure is integrated with **XPBD**, extended position-based dynamics (Mac
    ```
 
    Stiffness is physical. A spring of stiffness *k* behaves like one, independent of the step size, and each spring carries 8% of critical damping.
-3. **Plastic yield.** If the spring's elastic strain after the correction exceeds its yield strain, the excess flows plastically: **the rest length moves**. The steel stays bent instead of springing back. The work done, yield force × plastic flow, is booked as plastic deformation energy, and the accumulated plastic strain is stored per spring. Rest lengths are clamped to 0.25–1.8× their original length, which models crushed structure bottoming out.
+3. **Plastic yield.** If the spring's elastic strain after the correction exceeds its yield strain, the excess flows plastically: **the rest length moves**. The steel stays bent instead of springing back. The stretch energy this takes out of the spring is booked as plastic deformation energy, and the accumulated plastic strain is stored per spring. Rest lengths are clamped to 0.25–1.8× their original length, which models crushed structure bottoming out.
 4. **Contacts.** Penetrating nodes are pushed out (next section).
 5. **Friction.** Coulomb friction at every contact. The kinetic energy it removes, net of what went into springs and height, is booked as friction heat.
 6. **Velocities.** *v = (x − x\*) / Δt*, then a velocity pass for contacts with rigid bodies.
@@ -711,6 +735,7 @@ Every structural node is a sphere of radius 12 cm. Contacts with bricks, debris 
 | Honeycomb face | A 5 cm grid of aluminium cells in front of the offset barrier. A node presses on the cells under its share of the lattice face. Below their crush stress (0.34 MPa, or 1.7 MPa in the front strip) they stop it; above it they crush at constant force and bottom out when nearly flat. A cell's crush per step is capped at the node's forward advance, so sideways sliding can't crush it. The crush work is a separate energy channel. |
 | Vehicle against vehicle | All cars' lattices run in one solver. Nodes of different cars meet as spheres, found through a spatial hash of the overlap of their bounding boxes, with friction 0.4. Crushed fronts interlock, so these contacts only cancel approach (at most 2 cm/s of separation); pushing nodes apart would pump energy in. |
 | Debris | Parts and wheels that came off are rigid bodies with contact points on their outline, colliding with the ground, barrier and bricks. |
+| Debris against the cars | Every 0.5 ms each contact point is traced back through the deformed lattice to its place in the undeformed car. If that is inside the car's outline (its profile from the side, its width at each height), the point is pushed out through the face it came in by, friction 0.4. For its first 0.1 s a part folds: each point carries at most 300 N, because the lattice's strength already includes the panels'. |
 
 ### 4. The brick wall
 
@@ -724,9 +749,9 @@ The wall has 366 bricks (40 × 20 × 25 cm, 2,000 kg/m³) in 12 courses, between
 
 Imported cars are split into named parts: bumpers, hood, fenders, doors, trunk or tailgate, mirrors, glass panes, lamps and wheels.
 
-- **Panels ride on the lattice** until the springs they're mounted on have yielded far enough (mean plastic strain), then **come off as rigid debris** that keeps its crushed shape.
+- **Panels ride on the lattice** until the springs they're mounted on have yielded far enough (mean plastic strain), then **come off as rigid debris** that keeps its crushed shape. A hood, door or trunk lid first swings on its hinges (below).
 
-  | Part | Mass | Comes off at (mean plastic strain of its mounts) |
+  | Part | Mass | Comes loose at (mean plastic strain of its mounts) |
   |---|---|---|
   | Front / rear bumper | 9 / 7 kg | 16.5% / 15% |
   | Hood | 15 kg | 25% |
@@ -737,6 +762,10 @@ Imported cars are split into named parts: bumpers, hood, fenders, doors, trunk o
 
   *Dramatic* damage multiplies every limit by 0.3.
 - **Conservation at the break.** A debris body's mass is taken out of the nodes it sat on. Its velocity comes from their momentum. Its angular velocity is *I⁻¹L*, clamped so kinetic energy can't rise; the kinetic energy given up is booked as fracture energy. The headless check fails if a break changes total momentum or energy.
+- **Hinges.** A hood that comes loose swings on its rear edge, a door or trunk lid on its front edge, a pickup's tailgate on its bottom edge, until the hinges break:
+  - It is a flat panel turning in the cabin's frame under gravity and the car's deceleration, which throws doors and lids open and presses a hood shut.
+  - As the front crushes, the hood's front edge rides on it, so the hood stands up.
+  - Its mass stays in the lattice until the hinges break: at 30 kN, or when it hits its stop (hood 100°, lid 95°, door 75°). It then leaves with its nodes' momentum, and with as much of its swing as the energy they lose can pay for.
 - **Wheels** are lattice nodes until their mount yields (30% mean plastic strain) or the hub is shoved back 45 cm; then they come off as rigid wheels spinning at their rolling speed. A **tyre bursts** when the rim meets an obstacle or the hub is shoved back 20 cm. It then goes flat over 50 ms, keeping 25% of its sidewall height, and its rolling resistance rises.
 - **Glass and lamps** are decided after the run, from the recorded strain of the structure around each pane:
   - tempered side and rear windows break at 6% mean plastic strain;
@@ -752,7 +781,7 @@ Imported cars are split into named parts: bumpers, hood, fenders, doors, trunk o
 - **The crash pulse.** The cabin velocity is resampled onto a uniform 0.1 ms grid, differentiated and filtered with an SAE J211 CFC 60 filter (a phaseless 4-pole Butterworth). It gives the deceleration, Δv, peak g and time to stop.
 - **Crush and intrusion.** Crush is how far the front face has moved back relative to the cabin (mean of the front column). Cabin intrusion is how far the dash has moved toward the seat.
 - **Lab measurement points.** Steering column, brake pedal, toe pan, hinge pillar, B-pillar and door points are embedded in the lattice. They are measured in a frame fitted (least squares, polar decomposition) to the undamaged rear corner of the cabin, so the car's own rotation doesn't count as intrusion.
-- **Energy.** The books hold: car and debris kinetic energy (with wheel spin), elastic, plastic, fracture, friction, gravity and honeycomb crush. Position-based dynamics can't attribute contact, structural damping and numerical losses separately, so they form one residual channel, "contact, damping & solver". The energy chart shows where the initial ½mv² went.
+- **Energy.** The books hold: car and debris kinetic energy (with wheel spin), elastic, plastic, fracture, friction, gravity and honeycomb crush. What contacts, structural damping and the solver's own error take isn't tracked while the crash runs, so they form one residual channel, "contact, damping & solver" ([what's in it](#whats-in-contact-damping--solver)). The energy chart shows where the initial ½mv² went.
 
 ### 7. The approach
 
@@ -784,47 +813,81 @@ Rear impacts, which cause most fuel-tank fires, aren't simulated, so there is no
 
 `js/gpu-lattice.js` runs the car lattice on the graphics card with WebGPU compute shaders (WGSL). Choose **GPU** under *Physics solver* in the free simulator or a lab, or add `?solver=gpu` to the URL.
 
-**What it covers.** The rigid barrier, the offset barrier with or without its honeycomb face, the pole (with the low-friction carrier), and several vehicles crashing into each other: every crash the labs set up. The brick wall isn't covered, so the free simulator's brick-wall runs stay on the CPU. In GPU runs parts don't come off and tyres don't burst, because detaching a part changes the lattice and that bookkeeping stays on the CPU. If the GPU can't take a set-up, the CPU solves it and the results say why.
+**What it covers.** The rigid barrier, the offset barrier with or without its honeycomb face, the pole (with the low-friction carrier), and several vehicles crashing into each other: every crash the labs set up. Also the free simulator's brick wall, and parts, wheels and tyres that give way. Uneven ground (a crash on a hill in the games) is covered too; a brick wall with several cars isn't. If the GPU can't take a set-up, the CPU solves it and the results say why.
 
 - **The same equations.** Each step runs predict, the XPBD springs with damping and plastic yield (same formulas and limits as section 2), the contacts (section 3), Coulomb friction, then velocities.
 - **A different order.** The CPU projects the springs one after the other (Gauss-Seidel). On the GPU they are split by greedy colouring into groups where no two springs share a node: 27–28 groups for these cars. Each group is projected in parallel and the groups run one after the other. It is the same method in a different order.
 - **Car against car.** Each node checks every node of the other cars, tiled through the GPU's workgroup memory. Its share of each correction comes from the same positions (Jacobi), rather than the contacts being solved one after the other. The contacts are kept per node for friction.
 - **Honeycomb.** One thread per lane of nodes (one behind the other at the same height and side position) crushes the cells in the CPU's order. Cells are claimed atomically, so a cell still counts toward one node per step.
-- **32-bit floats.** The GPU uses 32-bit floats, the CPU 64-bit. The car sits near the barrier at x = 0, so positions keep sub-micrometre resolution.
+- **Parts coming off.** The mounts, hinges, tyres and loose parts stay on the CPU, with the same code as for its own runs. After each batch the CPU goes through the same steps for the loose parts only, with the lattice moving from its old state to its new one, checks what gives way, and sends the GPU the car's new masses and tyre radii. What the loose parts push back into the car reaches it one batch later, as a steady push spread over that batch.
+- **The brick wall.** The bricks are rigid bodies on the GPU too: mortar joints in 12 groups that share no brick, contacts of nodes with bricks (up to 4 per node) and of bricks with each other (up to 12 per brick), friction, and the heat of the breaking joints. Which bricks have lost their support, and the wall's hits on loose parts, are worked out on the CPU between batches.
+- **32-bit floats.** The GPU uses 32-bit floats, the CPU 64-bit. Two things keep the rounding harmless:
+  - **Near the car.** The tests' barriers are at x = 0. In the games, hundreds of metres out, positions are kept from a point that moves along with the cars, in whole metres. Otherwise they would be rounded to 0.03 mm, which is 0.3 m/s over a 0.1 ms step.
+  - **Velocities add up.** A node's new velocity is its old one plus what the step's forces and corrections add, not its movement divided by the step. Movement alone loses what rounds away: 2 m up, a whole step of gravity (1e-7 m).
 - **Batches.** The steps run in batches, one recorded frame's worth each (1 ms during the pulse, up to 10 ms later). After each batch the state is read back: positions, velocities, rest lengths, plastic strain and work, contact impulses (for the barrier's load cell, each car's contact force and the events), the honeycomb's crush and crush work, and the step of first contact. The CPU then records the frame, telemetry and energies with the same code as for its own runs.
-- **Energy books.** Friction heat isn't tracked on the GPU, so it is counted in the "contact, damping & solver" share.
+- **Energy books.** Friction heat is worked out as on the CPU, by three small passes around the friction step: the kinetic energy it removes, less what went into the springs and into height.
 
-`node tools/gpu-check.js` runs the same crashes with both solvers in headless Chrome. These are crashes in which nothing comes off on the CPU either. Results on an AMD RDNA 3 GPU:
+`node tools/gpu-check.js` runs the same crashes with both solvers in headless Chrome. Results on an AMD RDNA 3 GPU, first for crashes in which nothing comes off:
 
 | Crash | Crush | Peak (CFC 60) | Δv | Plastic energy | Time: CPU / GPU |
 |---|---|---|---|---|---|
-| Lab sedan, 56 km/h | 543 / 543 mm | 57.5 / 56.8 g | 66.1 / 66.1 km/h | 61.4 / 61.5% | 0.6 / 4.0 s |
-| Lexus, 56 km/h | 583 / 582 mm | 69.1 / 68.0 g | 66.0 / 66.0 km/h | 63.1 / 63.1% | 1.4 / 2.6 s |
-| Mustang, 48 km/h | 552 / 553 mm | 35.0 / 34.4 g | 55.7 / 55.8 km/h | 73.9 / 73.9% | 1.1 / 2.5 s |
+| Lab sedan, 56 km/h | 543 / 543 mm | 57.5 / 56.8 g | 66.1 / 66.1 km/h | 65.2 / 65.3% | 0.7 / 3.8 s |
+| Lexus, 56 km/h | 583 / 582 mm | 69.1 / 68.0 g | 66.0 / 66.0 km/h | 66.5 / 66.5% | 1.5 / 3.2 s |
+| Mustang, 48 km/h | 552 / 553 mm | 35.0 / 34.4 g | 55.7 / 55.8 km/h | 76.6 / 76.6% | 1.1 / 2.9 s |
 
 The peak deceleration comes out 1–2% lower on the GPU. Its telemetry is taken once per recorded frame (1 ms) rather than every 0.1 ms step, so the filtered peak is a little smoother.
 
-The labs' crashes (CPU / GPU). On the CPU some parts came off; on the GPU none can, so these aren't quite the same crash:
+**When parts come loose** at 150 km/h into the rigid barrier (ms after contact, CPU / GPU):
+
+| Part | Lexus, realistic | Mustang, realistic | Lexus, dramatic |
+|---|---|---|---|
+| Front bumper | 14.3 / 14.3 | 18.3 / 17.3 | 2.8 / 2.3 |
+| Hood | 31.3 / 31.3 | 26.8 / 26.3 | 6.3 / 5.3 |
+| Front fenders (left, right) | 32.8, 32.3 / 32.3, 32.3 | 29.3, 29.8 / 29.3, 29.3 | 15.8, 16.3 / 15.3, 15.3 |
+| Front tyres burst | 20.3 / 20.3 | 18.8 / 18.8 | 20.3 / 20.3 |
+| Front wheels | stay on | 36.8 / 36.8 | 20.8 / 20.3 |
+| Doors | stay shut | stay shut | 36.3–39.3 / 36.3–39.3 |
+
+Crush, peak, Δv and plastic energy agree within 2% in these. What happens later than 0.3 s (a swinging door tearing its last hinge) differs from run to run and isn't compared.
+
+**The brick wall** at 56 km/h (CPU / GPU). Which joints fail is chaotic: on the CPU alone, a tenth of a km/h changes the number of broken joints by hundreds. So these are means of three crashes at 55.9, 56 and 56.1 km/h:
+
+| Car, mortar | Crush | Peak | Δv | Plastic energy |
+|---|---|---|---|---|
+| Lab sedan, weak | 214 / 230 mm | 36.7 / 35.7 g | 56.2 / 56.2 km/h | 31.2 / 30.1% |
+| Lab sedan, standard | 342 / 365 mm | 37.0 / 36.2 g | 56.3 / 56.1 km/h | 39.3 / 40.1% |
+| Lab sedan, strong | 523 / 541 mm | 50.1 / 50.2 g | 59.6 / 65.8 km/h | 61.7 / 65.3% |
+| Lexus, standard | 265 / 241 mm | 51.1 / 49.9 g | 54.8 / 56.4 km/h | 34.3 / 32.9% |
+
+Behind the strong mortar the car bounces back harder on the GPU, because its joints are solved in another order and fewer of them fail. Solving them in the GPU's order on the CPU moves its Δv the same way, to 62–65 km/h.
+
+**The labs' crashes.** The same parts come loose in both:
 
 | Lab crash | What the lab reports | CPU | GPU |
 |---|---|---|---|
-| Overlap 40%, honeycomb, 40 mph | peak, crush, honeycomb crushed | 27.6 g, 503 mm, 397 mm | 27.6 g, 520 mm, 390 mm |
-| Overlap 25%, rigid, 40 mph | peak, crush, hinge pillar | 25.3 g, 428 mm, 158 mm | 25.7 g, 438 mm, 144 mm |
-| Two cars (Mustang vs 2,400 kg Lexus), 40 mph each | Δv A / B | 79.8 / 63.4 km/h | 79.7 / 63.5 km/h |
-| Side, barrier trolley 37 mph, mild steel | B-pillar, Δv | 252 mm, 38.9 km/h | 253 mm, 38.5 km/h |
+| Overlap 40%, honeycomb, 40 mph | peak, crush, honeycomb crushed | 27.6 g, 502 mm, 398 mm | 27.5 g, 520 mm, 390 mm |
+| Overlap 25%, rigid, 40 mph | peak, crush, hinge pillar | 25.4 g, 428 mm, 157 mm | 25.0 g, 429 mm, 156 mm |
+| Two cars (Mustang vs 2,400 kg Lexus), 40 mph each | Δv A / B | 79.6 / 63.2 km/h | 79.8 / 63.6 km/h |
+| Side, barrier trolley 37 mph, mild steel | B-pillar, Δv | 252 mm, 38.7 km/h | 252 mm, 38.5 km/h |
 | Side, pole 20 mph | B-pillar, Δv | 42.7 mm, 49.7 km/h | 42.6 mm, 49.3 km/h |
 
-**In the games.** Race and Destruction can run their crashes on the GPU too (the **Crash physics** button). The `world` barrier is covered there: up to 160 boxes and posts, as one distance field (the nearest shape's distance and normal), boxes that move at a steady speed (contacts and friction relative to the box), and roofs, which act as a floor for the nodes above them. Cars that start in the air, at a height and pitch, are set up on the CPU before the first step. `gpu-check.js` compares three such crashes with the CPU: a Lexus at 56 km/h into a box wall turned 30°, a tanker-sized box at 15 m/s into a stopped Lexus, and a Lexus and a Mustang head-on at 80 km/h each between a building and a lamp post.
+**In the games.** Race and Destruction can run their crashes on the GPU too (the **Crash physics** button). The `world` barrier is covered there: up to 160 boxes and posts, as one distance field (the nearest shape's distance and normal), boxes that move at a steady speed (contacts and friction relative to the box), and roofs, with the CPU's contact rule. Cars that start in the air, at a height and pitch, are set up on the CPU before the first step. `gpu-check.js` compares such crashes with the CPU:
 
-**At this lattice size the GPU is slower.** The cars have about 1,000 nodes and 10,000 springs, and every 0.1 ms step is about 30 small compute dispatches, plus a read-back every recorded frame. The GPU pays off on finer lattices. Same check, the lab sedan's lattice refined, first 150 ms after contact:
+- a Lexus at 56 km/h into a box wall turned 30°, and into one 360 m from the origin;
+- a car tumbling over a 0.8 m barrier at 144 km/h, as a takedown starts;
+- a tanker-sized box at 15 m/s into a stopped Lexus;
+- a Lexus and a Mustang head-on at 80 km/h each between a building and a lamp post;
+- on uneven ground: a Lexus up an 8% slope into a wall, a Mustang sliding over a crest, and two cars head-on on a 6% slope.
+
+**At this lattice size the GPU is slower.** The cars have about 1,000 nodes and 10,000 springs, and every 0.1 ms step is a handful of small compute dispatches (the springs take one per car), plus a read-back every recorded frame. The GPU pays off on finer lattices. Same check, the lab sedan's lattice refined, first 150 ms after contact:
 
 | Lattice | Nodes | Springs | CPU | GPU | GPU speed-up |
 |---|---|---|---|---|---|
-| As used (1×) | 672 | 6,506 | 0.25 s | 0.65 s | 0.4× |
-| 2× finer | 4,230 | 46,905 | 1.6 s | 0.9 s | 1.8× |
-| 3× finer | 13,002 | 151,419 | 5.2 s | 1.5 s | 3.5× |
+| As used (1×) | 672 | 6,506 | 0.15 s | 0.63 s | 0.2× |
+| 2× finer | 4,230 | 46,905 | 1.1 s | 1.1 s | 1.0× |
+| 3× finer | 13,002 | 151,419 | 3.7 s | 1.8 s | 2.0× |
 
-The crush agrees within 2 mm at every resolution.
+The crush agrees within 3 mm at every resolution.
 
 ---
 
@@ -840,6 +903,7 @@ The dummies are **driven by the crash**, like a sled test. The vehicle simulatio
   - **sternum:** on a compliant chest;
   - **head:** the top of the neck (occipital condyle) and the front and back of the skull;
   - **legs:** knees and ankles.
+  - **arms:** an elbow and a hand hung from each shoulder. The hands hold the wheel until it takes more than 400 N each to keep them there, then the arms are thrown about by the crash and pushed aside by the airbag, wheel, dash, glass, door, seat and the dummy's own body. They follow the torso without pulling back on it, because the shoulders already carry their mass, so they don't change the injury measures.
 
   Distance constraints keep each segment rigid. The joints are springs with damping and end stops: the lumbar spine at the sacrum, the hips, the knees, and the lower and upper neck. Torques act on each segment through its inertia (*α = I⁻¹τ*), so they turn it without pushing it.
 - **Three-point belt, in 3D.** The shoulder belt runs from the D-ring on the B-pillar over the collarbone (between the neck and the outboard shoulder) and the sternum to the buckle beside the inboard hip. So the torso can twist out of it, as real ones do. The lap belt runs across the front of the pelvis. A **pretensioner** takes out up to 8 cm of slack in the first milliseconds, and a **force limiter** caps the webbing tension at 4.5 kN.
@@ -847,12 +911,12 @@ The dummies are **driven by the crash**, like a sled test. The vehicle simulatio
 - **Seat.** The cushion and seat back behave like foam: firm going in, giving back about a quarter of the force on the way out. The seat back has friction, and side bolsters hold the pelvis. There is also a head restraint.
 - **Contacts:**
   - the steering wheel's rim and hub, with a collapsing column;
-  - the windshield (it cracks where the head hits) and the roof, placed per car from its glass and roof lines;
+  - the windshield (it cracks where the head hits) and the roof, for the head, shoulders and chest, placed per car from its glass and roof lines;
   - the A-pillar, the door beside the pelvis, chest and shoulder, and the side window beside the head;
   - the knee bolster (its padding crushes), the floor and the toe pan (with friction), and the centre console;
   - chin to chest.
 - **The cabin deforming around it.** `physics.js cabinInput()` embeds interior points in the lattice: the wheel hub and a point down the column, the knee bolster, the toe pan, the windshield's edges, the roof, the A-pillar's foot and top, and the door at chest and window height. It reports where they are at every recorded frame, in the cabin frame the crash pulse is measured in. The contact surfaces move with them, so a column driven back carries the wheel and airbag (drawn moving too), and a toe pan pushed in pushes the feet. In the 25% small-overlap test the toe pan comes back about 10 cm, and the driver's left foot ends up about 10 cm further back than with a fixed cabin.
-- **Injury criteria.** Channels are filtered per SAE J211 (CFC 1000 head, CFC 180 chest, CFC 600 neck and femur) and scored against FMVSS 208-style limits. The upper neck's axial force comes from Newton's law on the head; its flexion moment, for Nij, is the upper neck joint's torque at the occipital condyle. The formulas are in [Equations and sources](#injury-criteria).
+- **Injury criteria.** Channels are filtered per SAE J211 (CFC 1000 head, CFC 180 chest, CFC 600 neck, femur and tibia) and scored against FMVSS 208-style limits, and UN R94's for the tibia. The upper neck's axial force comes from Newton's law on the head; its flexion moment, for Nij, is the upper neck joint's torque at the occipital condyle. The formulas are in [Equations and sources](#injury-criteria).
 
   | Criterion | Limit |
   |---|---|
@@ -863,6 +927,10 @@ The dummies are **driven by the crash**, like a sled test. The vehicle simulatio
   | Nij (neck injury criterion: axial force and flexion/extension moment) | 1.0 |
   | Neck tension / compression | 4.17 / 4.0 kN |
   | Femur axial force | 10 kN |
+  | Tibia index (bending and compression, at the top and bottom of each shin) | 1.3 |
+  | Tibia compression | 8 kN |
+
+- **Lower legs.** The shin's bending moment is the knee joint's torque at the top and the ankle's at the bottom. While a foot presses on the toe pan its sole lies flat on it, so the shin's angle to the pan bends the ankle, up to a stop at 35°. The ankle can't pass on more than the pan's force on the ball of the foot provides.
 
 ### Side-impact dummy
 
@@ -968,7 +1036,7 @@ flowchart TB
     R4["Contacts: ground, tyres, barrier face<br/>(forces summed like a load-cell wall)"]
     R5["Coulomb friction → friction heat"]
     R6["Velocities v = (x − x*) / Δt"]
-    R7["Every 5th substep: damage checks<br/>part off at mean plastic strain of its mounts<br/>wheel off at 30% or 45 cm back · tyre burst at the rim"]
+    R7["Every 5th substep: damage checks<br/>part loose at mean plastic strain of its mounts<br/>hoods, doors and lids swing on their hinges<br/>wheel off at 30% or 45 cm back · tyre burst at the rim"]
     R1 --> R2 --> R3 --> R4 --> R5 --> R6 --> R7
     R7 -- "Δt = 0.1 ms to T0 + 0.3 s, then 0.5 ms" --> R1
   end
@@ -1689,7 +1757,7 @@ flowchart LR
   classDef mid fill:#fef3c7,stroke:#d97706,color:#0f172a
   classDef good fill:#dcfce7,stroke:#16a34a,color:#0f172a
   P["Crash pulse:<br/>the cabin stops in about 63 ms"]
-  P --> U["Unbelted: the body keeps going at 35 mph<br/>until the wheel, windshield and dash stop it<br/>HIC15 about 4,250"]
+  P --> U["Unbelted: the body keeps going at 35 mph<br/>until the wheel, windshield and dash stop it<br/>HIC15 about 2,300"]
   P --> B["Plain belt: stops the torso, but with slack<br/>and no force limit, loading the chest hard<br/>HIC15 about 1,500"]
   P --> F["Full system: pretensioner removes slack,<br/>limiter caps the belt at 4.5 kN, airbag catches head and chest<br/>HIC15 about 560"]
   class U bad
@@ -1865,7 +1933,8 @@ This is visual only: intrusion and every number come from the lattice.
 - **Burst tyres** flatten against the ground in the vertex shader.
 - **The curtain airbag** is shaped from the car's driver-side window panes: a quilted cushion with sewn chambers that unrolls from the roof rail just inside the glass. Its points ride on the lattice, so the crushed door pushes it in.
 - **Fire and steam** are camera-facing instanced sprites: flames (additive), sooty smoke, embers and steam, plus a flickering point light. Each particle's state is a pure function of its index and the time since the crash, so the fire looks the same on every replay.
-- **Bloom.** Flames, embers and hot sparks glow. Their glow twins (a separate render layer) are drawn into a half-size buffer over the solid scene drawn in black, so the car and barrier hide what's behind them. The imported cars' black copy is skinned like the body, so the crushed engine bay doesn't hide its own fire behind the undeformed shape. The buffer is blurred down a chain of smaller buffers and back up, then added onto the frame. Everything else keeps its look, and the pass runs only while something glows. Sparks cool as they fly, so their glow fades faster than their colour.
+- **The finishing pass** (`js/post.js`, all three apps). Corners and gaps are darkened (ambient occlusion), wet streets mirror what is on screen, speed blurs the picture, and a light grade and vignette finish it.
+- **Bloom** (part of that pass). Flames, embers and hot sparks glow. Bright pixels and a separate glow layer, hidden by the scene's own depth, are blurred down a chain of smaller buffers and back up, then added onto the frame. On a phone the simulator runs it only while something glows, and the games leave it out. Sparks cool as they fly, so their glow fades faster than their colour.
 - **Sound** is synthesised live with Web Audio:
   - structural crunch, metal clank and tearing, glass, windshield crackle, a tyre blowout (bang, casing thump, rubber flap, escaping air), airbag, the AEB chime, fire roar and crackle, steam hiss;
   - each sound plays from where it happens, through an HRTF panner, and the listener follows the camera;
@@ -1963,11 +2032,27 @@ A 5 mm shell element gives about 1 µs, so a 100 ms crash needs about 10⁵ step
 L_0 \leftarrow \mathrm{clamp}\!\Big(L_0 + \mathrm{sign}(e)\,\big(\lvert e \rvert - e_y\big),\; 0.25\,L_\text{orig},\; 1.8\,L_\text{orig}\Big)
 ```
 
-The plastic work is the yield force times the flow, and the plastic strain accumulates per spring:
+The plastic work is the stretch energy the flow takes out of the spring (the yield force times the flow, plus the part above yield), and the plastic strain accumulates per spring:
 
 ```math
-\Delta W_p = k\,e_y\,\lvert \Delta L_0 \rvert, \qquad \varepsilon_p \mathrel{+}= \frac{\lvert \Delta L_0 \rvert}{L_\text{orig}}
+\Delta W_p = k\,\big(\lvert e \rvert - \tfrac12\lvert \Delta L_0 \rvert\big)\,\lvert \Delta L_0 \rvert, \qquad \varepsilon_p \mathrel{+}= \frac{\lvert \Delta L_0 \rvert}{L_\text{orig}}
 ```
+
+#### What's in "contact, damping & solver"
+
+At 56 km/h into the rigid barrier, 30.5% of the Lexus's impact energy ends up in that channel. An instrumented copy of the solver followed every correction of every step to see where it goes. With Δ**x** a stage's correction to a node, its work splits exactly into force times movement and a loss of ½*m*(Δ**x**/Δ*t*)·Δ**v** from stopping the node within one step:
+
+| Where the energy goes | Share of the impact energy |
+|---|---|
+| The springs' damping, while the spring is yielding | 11.2% |
+| The springs' damping, otherwise | 3.4% |
+| Nodes stopped dead by the barrier and the ground | 7.8% |
+| The solver's single pass per step (a later correction moves a spring already solved) | 4.4% |
+| The wheels' spin, which stops with the car | 1.6% |
+| The time step itself (implicit integration) | 1.5% |
+| Friction the heat books don't count | about 0.6% |
+
+The biggest part is a force that resists crushing while the metal yields, much as real steel's strength rises with the rate of strain \[[18](#ref-18)\]. It is heat from bending metal, booked as damping. The share grows with speed (Lexus: 21% at 40 km/h, 40% at 100 km/h) because the damping and the stopped nodes do. The same measurement found plastic work that wasn't booked, 3.4% of the impact energy: the part of a spring's stretch above its yield point. It is now. Less damping would move more of the share into plastic work, but it would also change every crash's crush and pulse, so the damping stays as it is.
 
 ### Contacts, friction and rigid bodies
 
@@ -2083,7 +2168,7 @@ y_i = a_0 x_i + a_1 x_{i-1} + a_2 x_{i-2} + b_1 y_{i-1} + b_2 y_{i-2}
 - **Step size.** Pre-warping needs *ω_d* Δ*t*/2 < π/2, so Δ*t* < 1/(4.155 · CFC): 0.24 ms for CFC 1000 and 0.40 ms for CFC 600. This is why the impact is computed at 0.1 ms.
 - **Classes:**
   - CFC 1000: head and pelvis acceleration;
-  - CFC 600: neck loads and femur force;
+  - CFC 600: neck loads, femur force, and the tibia's force and moments;
   - CFC 180: chest acceleration and chest deflection;
   - CFC 60: the vehicle crash pulse.
 
@@ -2132,6 +2217,12 @@ A physical dummy's upper-neck load cell sits below the occipital condyle, so tes
 ```math
 \text{VC} = \max_t \left[ 1.3\,\frac{D(t)}{0.229\ \text{m}}\,\frac{dD}{dt} \right], \qquad
 \left.\frac{dD}{dt}\right|_i = \frac{8\,(D_{i+1} - D_{i-1}) - (D_{i+2} - D_{i-2})}{12\,\Delta t}
+```
+
+**Tibia index** \[[79](#ref-79), [37](#ref-37)\]. Bending and compression, each as a share of the critical value for a 50th-percentile male dummy, at the worse end of each shin. UN R94 limits it to 1.3, and the compression to 8 kN:
+
+```math
+\text{TI} = \frac{\lvert M \rvert}{225\ \text{N·m}} + \frac{F_z}{35.9\ \text{kN}}
 ```
 
 **Other frontal limits** \[[28](#ref-28), [32](#ref-32)\]:
@@ -2259,7 +2350,7 @@ Methods from the research behind this section that the app doesn't use, and what
 |---|---|---|
 | Stable neo-Hookean tetrahedra in XPBD \[[68](#ref-68)\] | A continuum material that keeps its volume, instead of springs | Tetrahedral meshes of the cars, and retuning every zone |
 | Anisotropic shell plasticity \[[69](#ref-69)\] and ductile fracture \[[18](#ref-18), [19](#ref-19)\], with edge splitting | Panels that tear along lines instead of coming off whole | A shell mesh per panel and stresses through its thickness |
-| GJK distance and contact \[[70](#ref-70)\] | Debris colliding with the car (a current limitation) | Convex hulls for the parts and the body |
+| GJK distance and contact \[[70](#ref-70)\] | Debris colliding with debris, and closer contact with the car than its box outline | Convex hulls for the parts and the body |
 | Position-based fluids \[[71](#ref-71)\], smoke on a grid \[[72](#ref-72)\], screen-space fluid rendering \[[73](#ref-73)\] | Coolant and oil spills, volumetric smoke and fire | A fluid solver and a volume renderer |
 | Magic Formula tyres \[[55](#ref-55)\] | Tyre forces from slip during the approach and spins | Slip states per wheel. During the ~100 ms impact, Coulomb friction dominates |
 | Modal, thin-shell and crumpling sound \[[58](#ref-58), [59](#ref-59), [60](#ref-60), [61](#ref-61), [62](#ref-62)\] | Sounds computed from the structure's vibration | Precomputed modes of each part |
@@ -2270,9 +2361,11 @@ Methods from the research behind this section that the app doesn't use, and what
 ## Verification
 
 ```
-node tools/headless-check.js            all scenarios (about two minutes)
-node tools/headless-check.js lexus      a subset, by name fragment (rigid56, lab-, fire, ...)
+node tools/headless-check.js            all scenarios (about a minute on 12 cores)
+node tools/headless-check.js stands     a quick subset (about 10 seconds), by name fragment (rigid56, lexus, lab-, fire, ...)
 ```
+
+The scenarios are shared out over half the processor's threads, twelve processes at most (`--jobs N` for another number). With `--jobs 1` it is one process and takes about five minutes.
 
 The check runs the real modules in Node.
 
@@ -2286,6 +2379,8 @@ The check runs the real modules in Node.
 - a part coming off changes total momentum or energy;
 - anything comes off at 30 km/h, or at 56 km/h in Realistic mode;
 - nothing comes off, or no front tyre bursts, at 150 km/h;
+- at 150 km/h Dramatic, a loose part is more than 25 cm inside the car's body 0.35 s after it came off or later, or more than 5 cm at the end, or a brick gets in (every sample point is looked up in every cell of the deformed lattice);
+- at 100 km/h Dramatic, the hood doesn't open at least 45° about its rear edge before it breaks away;
 - fewer than 3 parts come off, or no window breaks, in Dramatic mode at 100 km/h;
 - a parked car moves or sheds parts; a coasting car slows by more than 5%;
 - a free wheel loses spin, or a dropped wheel doesn't end up rolling;
@@ -2298,6 +2393,8 @@ The check runs the real modules in Node.
 - **Side impact:** the mild-steel B-pillar intrudes more than 15 cm and the hot-stamped one less, and the curtain airbag lowers HIC in the pole test.
 - **Whiplash:** a well-placed head restraint passes both criteria, a 10 cm backset doesn't, and T1 acceleration rises with speed.
 - **Restraints:** HIC falls from unbelted to plain belt to full restraints.
+- **Neck:** in all eleven cars at 40 and 90 km/h, head on and at 30°, with every mix of belt and airbag, the neck never pulls on the head with more than 20 kN. That bound catches numerical faults; it is not a load a neck survives.
+- **Steering wheel:** an unrestrained head that drops in behind the wheel isn't thrown back through it (under 200 g change per step).
 - **Pedestrian:** emergency braking avoids an adult at 25 mph and cuts a 37 mph impact by more than 40%, and the foam bumper lowers the leg's acceleration.
 - **Fire:** a 56 km/h Lexus barrier test vents steam but doesn't catch fire; a 100 km/h one does.
 
@@ -2313,11 +2410,14 @@ The occupant runs in the check use the cabin's intrusion, as the app does.
 
 ```
 node tools/gpu-check.js                 the GPU solver against the CPU (headless Chrome with WebGPU)
+node tools/validate-check.js            the 56 km/h barrier crash against real crash tests (about 15 seconds)
 ```
 
-This runs the crashes in [the tables above](#9-the-gpu-solver-optional) with both solvers. It fails if a GPU run errors or falls back to the CPU. It also fails if a result differs beyond its tolerance: for the barrier crashes, 6% on crush, 12% on peak deceleration, 3% on Δv and 8% on plastic energy; the labs have their own. It then times both solvers on the refined lattices. `node tools/gpu-check.js honeycomb` runs only the scenarios whose name contains that word.
+`validate-check.js` fails if a comparison that agrees with the tests starts to miss, or if a known miss changes. [docs/validation.md](docs/validation.md) has the method and the results.
 
-The CPU solver is unchanged by the GPU option. With the GPU option off, eight crashes (the lab sedan, Lexus and Mustang, rigid barrier and brick wall, two angles) produce bit-identical frames, pulses, energies, debris and events to the version before it was added.
+This runs the crashes in [the tables above](#9-the-gpu-solver-optional) with both solvers. It fails if a GPU run errors or falls back to the CPU. It also fails if a result differs beyond its tolerance: for the barrier crashes, 6% on crush, 12% on peak deceleration, 3% on Δv and 8% on plastic energy; the labs and the brick wall have their own. A lab or game crash on the GPU may gain at most 2% of its starting energy. It fails too if other parts come loose on the GPU than on the CPU in the first 0.3 s, or, at 150 km/h, more than 10 ms apart. It then times both solvers on the refined lattices. `node tools/gpu-check.js honeycomb` runs only the scenarios whose name contains that word.
+
+The CPU solver is unchanged by the GPU option. When the option was added, eight crashes on the CPU (the lab sedan, Lexus and Mustang, rigid barrier and brick wall, two angles) produced bit-identical frames, pulses, energies, debris and events to the version before it.
 
 ---
 
@@ -2378,7 +2478,7 @@ Records the built `Simulator.html` in headless Chrome. It writes:
 - `media/destruction-trailer.mp4`, `media/destruction-trailer-mobile.mp4` and their posters: the Destruction game's trailer in both formats (`destruction`, from `Destruction.html`);
 - `media/shot-rigid.jpg`, `media/shot-brick.jpg`: the barrier tests;
 - `media/lab-<id>.jpg`: one picture per lab;
-- with `full` only: `tools/out/trailer/car-crash-simulation-trailer.mp4` and `thumbnail.jpg`, the full trailer for YouTube (below). It isn't on the site, and `tools/out` isn't committed.
+- with `full` only: the YouTube trailers in `tools/out/trailer/` (below), each with a thumbnail: the whole project (`car-crash-simulation-trailer.mp4`), and Race, Destruction and the crash lab each on its own (`race-trailer.mp4`, `destruction-trailer.mp4`, `crash-lab-trailer.mp4`). They aren't on the site, and `tools/out` isn't committed.
 
 How it works:
 - **Virtual clock.** The page runs on a virtual clock that advances exactly 1/30 s per captured frame, so the video is smooth however long each frame takes to render.
@@ -2392,12 +2492,16 @@ How it works:
   - **Race** (`race-trailer.js`): five takes. The grid at dusk and the pack over the first ramp; near misses down the back straight on the centre line; a takedown; the first ramp at about 190 km/h in slow motion; a head-on with an oncoming car. The soundtrack is the `race` song in `trailer-music.js` (A minor, with a synth arpeggio, an engine and the start's countdown beeps).
   - **Destruction** (`destruction-trailer.js`): one take. The countdown is held 22 s while the cameras sweep over the junction at dusk (the paths are kept clear of the buildings); then a gold-medal run: flat out with boost down the right lane, over the ramp in slow motion through the ×4, into the tanker, the pile-up, the Crashbreaker the moment it's ready, and the total counted up to gold. The junction's traffic is the same every attempt, so the take is too. The `destruction` song is in D minor, with the impact stopping the band.
   - **Options.** `--work <dir>` keeps the takes (with `events.json`), `--takes a,b` re-records only those takes, `--edit-only` composites and encodes from the kept takes, `--takes-only`, `--format desktop|mobile` and `--no-encode`.
-- **The full trailer** (`full`, `tools/full-trailer.js`): 2:10 of the crash lab, Race and Destruction, cut to the soundtrack's *Full Throttle*, 1920 × 1080 for YouTube, with a thumbnail. No address or credits are in the picture.
-  - **The song.** It is cut from 2:41 to 2:10 at two phrase boundaries: the second half of the first verse goes, and the bridge, so the second break drops straight into the last chorus. Each splice is 25 ms before a drum hit that both sides share, crossfaded over 40 ms. The beat (107.4 BPM) is fitted to the drums, and every beat is snapped to the strongest kick or snare within 90 ms of the grid, so the cuts land on the hits.
-  - **The cut.** The website and glimpses of the three modes over the intro; the crash lab over the verse (the simulator's runs on the WebGPU solver, the brick wall on the CPU); Race's countdown in the breakdown and "Go" on the first chorus, then its three tracks (the start in the GT-R, near misses at night in the SF90, the TRX over a ramp in slow motion, a takedown with its own crash camera, the Ducati into an oncoming car, the Type 87, a 206 km/h head-on in the police car); the twelve vehicles on the garage screen, one a beat, in the break; Destruction on its three junctions over the second chorus; the physics page in the second break; everything faster in the last chorus, then the title.
-  - **The takes.** Race and Destruction through the kit with `solver=gpu` (seven Race takes, three Destruction takes; the Race director can ask for the takedown camera, `RaceGame.director.takedownCam`), the simulator's runs from its own shot list (`tools/trailer.js` takes one), and the Race select screen, the home page and the physics page filmed in 16:9. Each take keeps its events in its own file (`events-<take>.json`), so takes can be recorded in parallel.
-  - **The sound.** The song, the game's own sounds (`js/fx.js`: crunches, glass, tearing metal, tyre blowouts, explosions, the countdown, pass-bys, the recorded bike crash and menu clicks) rendered offline on the trailer's clock, each vehicle's recorded engine under its driving shots, and whooshes on wipes. The music dips under the big hits, and the master is limited to −1 dBFS. The recorder checks that every effect sounds and reports its level against the music (crashes about 10 dB over it, the engines about 6 dB under).
-  - **Options.** As for the game trailers (`--work`, default `tools/out/trailer`; `--takes`, `--takes-only`, `--edit-only`, `--no-encode`), plus `--analyze` (the song again), `--sound-only`, `--keep-sound` and `--encode-only`.
+- **The YouTube trailers** (`full`, `tools/full-trailer.js`; `--video full|race|destruction|sim`), 1920 × 1080, each with a thumbnail. No address or credits are in the picture, and the motorcycle isn't in them.
+  - **Race** (1:44, *Full Throttle* cut at its bridge): the three tracks from above under the title, a lap of each (the GT-R downtown at dusk, the Corvette at the harbour at night, the Civic over the hillside's hills), the countdown, then the action: near misses, the TRX's jump in slow motion, a takedown on its own crash camera, the Type 87, a corner missed at 170 km/h and a 206 km/h head-on on the WebGPU solver; the garage; a faster montage; the title. Gameplay only, no website.
+  - **Destruction** (1:42, *Fuel for the Fire* cut at its breakdown): each junction's whole course from high above (a flight down from over the hill, then circling over the junction, lifted clear of the roofs), the countdown, then a run on each junction (the Lexus, the Mustang, the Type 87): the ramp in slow motion, the impact, the pile-up, the Crashbreaker, the totals; a montage; the title. The cameras are kept out of the buildings and the container stacks: anything between a camera and what it films pulls it in in front.
+  - **The crash lab** (1:51, *Impact Velocity*): the home page, then the simulator used, with a cursor clicking its controls (the Mustang, dramatic damage, 150 km/h, the WebGPU solver; run; the strain map and onboard camera; the side-impact lab with mild steel and its X-ray), the crash tests (barrier, small overlap, head-on, side impact, pedestrian, whiplash, X-ray, the Mustang at 120 km/h, the brick wall), the physics page and the results, a montage, the title.
+  - **The whole project** (2:10, *Full Throttle*): the crash lab, Race and Destruction together.
+  - **The songs.** Each is cut at phrase boundaries (the whole project's *Full Throttle* from 2:41 to 2:10: the second half of the first verse goes, and the bridge). Each splice is 25 ms before a drum hit that both sides share, crossfaded over 40 ms. The beat (107.4, 137.0 and 130.3 BPM) is fitted to the drums, and every beat is snapped to the strongest kick or snare within 90 ms of the grid, so the cuts land on the hits.
+  - **The whole project's cut.** The website and glimpses of the three modes over the intro; the crash lab over the verse (the simulator's runs on the WebGPU solver, the brick wall on the CPU); Race's countdown in the breakdown and "Go" on the first chorus, then its three tracks (the start in the GT-R, near misses at night in the SF90, the TRX over a ramp in slow motion, a takedown with its own crash camera, a corner missed at night in the Mustang, the Type 87, a 206 km/h head-on in the police car); the twelve vehicles on the garage screen, one a beat, in the break; Destruction on its three junctions over the second chorus; the physics page in the second break; everything faster in the last chorus, then the title.
+  - **The takes.** Race and Destruction through the kit with `solver=gpu` (Race takes on all three tracks, three Destruction takes with their aerial cameras; the Race director can ask for the takedown camera, `RaceGame.director.takedownCam`), the simulator's runs from its own shot list (`tools/trailer.js` takes one), the simulator used with a cursor (`filmUI`: real clicks on its controls), and the Race select screen, the home page and the physics page filmed in 16:9. Each take keeps its events in its own file (`events-<take>.json`), so takes can be recorded in parallel.
+  - **The sound.** The song, the game's own sounds (`js/fx.js`: crunches, glass, tearing metal, tyre blowouts, explosions, the countdown, pass-bys and menu clicks, and a click for each of the cursor's clicks) rendered offline on the trailer's clock, each vehicle's recorded engine under its driving shots, and whooshes on wipes. The music dips under the big hits, and the master is limited to −1 dBFS. The recorder checks that every effect sounds and reports its level against the music (crashes about 10 dB over it, the engines about 6 dB under).
+  - **Options.** As for the game trailers (`--work`, default `tools/out/trailer`; `--takes`, `--takes-only`, `--edit-only`, `--no-encode`), plus `--video`, `--analyze` (the song again), `--sound-only`, `--keep-sound`, `--encode-only` and `--thumb-only`. The takes are shared by all four videos.
 - **Encoding.** Blender's built-in FFmpeg encodes the frames and the soundtrack (`tools/encode-video.py`), so no separate ffmpeg install is needed. The game trailers are 1280 × 720 and 720 × 1280. Use `--chrome <path>` and `--blender <path>` if they aren't in their default folders.
 - **Order.** Rebuild before recording, then again afterwards to embed the new media in the home page.
 - **The app's sounds.** The simulator's own sounds are synthesised live and aren't captured; the trailer has its own soundtrack. (The in-app **Save video** button does include the app's sounds: it renders them offline.)
@@ -2428,7 +2532,7 @@ blender -b -Y --factory-startup --python tools/build-rig.py -- tools/vehicles/os
 ```
 
 - **The road cars** go through `export-car.py` like the Lexus, one config each in `tools/cars/`. A config can also read an FBX or OBJ download, build the wheel from several objects (`wheelExtra`, cropped to the one wheel when an object holds all four), name the rim and tyre materials of the wheel alone (`wheelRim`, `wheelTire`), and turn a livery texture into flat paint and trim colours face by face (`textureSplit`, the police car's black and white). Where a model's windows are closed slabs, each pane's facing comes from its thinnest axis. The profiles that shape the crash lattice sample across big triangles as well as at vertices, so a decimated roof keeps its height. In `js/garage.js`, `frontK` stiffens a car's crush zone and `partLimit` raises a part's break-off strain, where a car needs it to keep its panels in a 56 km/h barrier test with 300–800 mm of crush and under 80 g.
-- **The motorcycle, the armoured car and the Destruction mode's semi tractor** go through `export-rig.py` (configs in `tools/rigs/`): the parts are lists of the download's objects (optionally only the pieces inside a box), each a glTF node with its origin at its pivot, with the names `build-rig.py` uses (`WHEEL_` spins, `STEER_` turns, `TURRET_` and `GUN_` hold, `BREAK_` comes off, `RIDER_` is thrown). Colours come from the textures (an average, or per face from a palette, as for the armoured car's camouflage). The motorcycle's rider is the human figure from the Lexus download, posed onto the bike with IK (feet on the pegs, hands on the bars). The semi's parts (cab, frame, drive axles) become the cab of the box truck and the tractor of the tanker (`js/destruction/look.js`).
+- **The motorcycle, the armoured car and the Destruction mode's semi tractor** go through `export-rig.py` (configs in `tools/rigs/`): the parts are lists of the download's objects (optionally only the pieces inside a box), each a glTF node with its origin at its pivot, with the names `build-rig.py` uses (`WHEEL_` spins, `STEER_` turns, `TURRET_` and `GUN_` hold, `BREAK_` comes off, `RIDER_` is thrown). Colours come from the textures (an average, or per face from a palette, as for the armoured car's camouflage). The motorcycle's rider is the human figure from the Lexus download, posed onto the bike with IK (feet on the pegs, hands on the bars); `js/rigmodel.js` turns his legs the right way round as it loads and binds the mesh to the joints of `js/race/rigs.js`. The semi's parts (cab, frame, drive axles) become the cab of the box truck and the tractor of the tanker (`js/destruction/look.js`).
 - **The drone** (`build-rig.py`, from simple shapes) is the one original design left: the camera crew's, not driven.
 
 ---
@@ -2437,7 +2541,7 @@ blender -b -Y --factory-startup --python tools/build-rig.py -- tools/vehicles/os
 
 - **Not real time during the impact.** 60 FPS applies to the approach and playback. The impact is integrated at 0.1 ms, because 30–120 Hz can't resolve a ~100 ms crash pulse or give a valid HIC. A 2 s barrier crash takes about 1–2 s to compute, so the GPU or threads wouldn't make the wait noticeably shorter at this lattice size.
 - **0.1 ms, not 1 ms.** The SAE J211 filters pre-warp with tan(2π·2.0775·CFC·Δt/2). That only works while the argument stays below π/2, which needs Δt under about 0.24 ms for the head channel (CFC 1000) and 0.4 ms for the neck (CFC 600). At 1 ms the stiff lattice also gains energy.
-- **Plain JavaScript physics, with an optional GPU solver.** The CPU solver is single-threaded, time-sliced on the main thread, and in 64-bit floats, so runs are bit-for-bit repeatable and the page works from a plain file. There is no WebAssembly or SharedArrayBuffer:
+- **Plain JavaScript physics, with an optional GPU solver.** The CPU solver is single-threaded, in one Web Worker (or on the main thread, time-sliced), and in 64-bit floats, so runs are bit-for-bit repeatable and the page works from a plain file. There is no WebAssembly or SharedArrayBuffer:
   - shared memory needs cross-origin isolation headers, which a file opened from disk can't have;
   - threads would make the summation order, and so the results, vary from run to run.
 - **WebGPU through plain WGSL, not three.js TSL.** TSL compute needs three.js's `WebGPURenderer`, which would mean loading a second copy of three.js next to the WebGL renderer the app draws with. Plain WebGPU compute keeps rendering on WebGL.
@@ -2459,40 +2563,42 @@ blender -b -Y --factory-startup --python tools/build-rig.py -- tools/vehicles/os
 
 ## Limitations
 
-- **Not validated against physical crash tests.** Numbers show trends between settings; they don't predict real injuries.
+- **Not validated.** Numbers show trends between settings; they don't predict real injuries. Only one crash has been compared with real tests (56 km/h, full width, rigid barrier; Lexus, Mustang and Crown Victoria): 10 of 24 comparisons fall within the scatter of real tests and 14 don't. The front is too stiff at first touch, and the pulse swings more than a real one. See [docs/validation.md](docs/validation.md).
 - **Break limits are judgement calls**, tuned to plausible outcomes:
   - 30–56 km/h: lamps break, no panels or wheels come off;
   - 100 km/h: the bumper, hood, fenders and front wheels come off, depending on the car;
   - 150 km/h: most of the front comes off.
 - **Lab settings are judgement calls too.** Steel strengths, honeycomb and trolley-face stiffness, padding, the curtain airbag, seat foam and sensor timings were tuned to give plausible numbers and the right trends. They aren't measured values.
 - **The lattice is a box-section approximation of each body.** Its contact surface doesn't follow rounded corners exactly.
-- **The "contact, damping & solver" energy share is large**, roughly 20–45%. In a real crash, most of that would be plastic work.
+- **The "contact, damping & solver" energy share is large**, roughly 20–40%. In a real crash, most of that would be plastic work. [About half of it is the springs' damping](#whats-in-contact-damping--solver), and most of that acts while the springs yield.
 - **Two cars: energy split.** Once the crushed fronts interlock, friction and the solver residual trade energy back and forth. Their total stays right, so the lab shows them together as heat.
-- **Debris doesn't collide with the car** after it comes off (it can pass through the body). Bricks don't collide with the interior.
+- **Debris collides with a car's outline, not its exact shape.** Bricks and loose parts stop at the windshield and roof as if the glass were still there. While the front is still crushing, a part that has just come off can be pressed into it. One jammed under the car can stay partly inside it for a while. Loose parts don't collide with each other.
 - **Glass shards are visual only.** They don't collide with the car, and on the rigid barrier they stop at its face.
 - **Crumple folds and fire are visual.**
   - The folds are drawn where the lattice yielded; they don't add stiffness or change any number.
   - Fire is a rule (engine driven 30 cm into the firewall), not a combustion model. It doesn't weigh how likely ignition is, how much fuel leaked, or fire spreading into the cabin.
   - Real crash fires are much rarer than "every severe crash", so read it as "this crash could start a fire".
-- **Hoods and doors don't swing on their hinges** before they come off.
+- **Swinging hoods, doors and lids are flat panels on a straight hinge line.** While they swing they don't push back on the car or touch anything, and a hood stands up in one piece where a real one folds.
 - **The imported interiors are removed.** The app's own seat, wheel, airbag and dash are used, because the occupant model is built around them. The Lexus model has no engine, so a plain block stands in.
 - **Lab-only structure.** The overlap lab's weaker cabin corners and the side lab's door-ring steel and hollow cabin are used in those labs only. The barrier tests' cars keep their uniform safety cell.
 - **Simplified dummies and braking.**
-  - The 3D frontal dummy is a particle model with tuned joint springs, not a validated Hybrid III. Its arms are drawn holding the wheel but aren't simulated, and the lower legs give no tibia index. With the force limiter working properly it scores harsher than the earlier 2D dummy did (HIC about 560 against 360 for the Lexus at 56 km/h). The 2D dummy's limiter let the belt reach about 8 kN.
+  - The 3D frontal dummy is a particle model with tuned joint springs, not a validated Hybrid III. Its arms follow its torso but don't pull on it. Its tibia index is probably on the low side: the shins don't bend under their own mass, and the toe pan moves back without tilting. With the force limiter working properly it scores harsher than the earlier 2D dummy did (HIC about 560 against 360 for the Lexus at 56 km/h). The 2D dummy's limiter let the belt reach about 8 kN.
+  - Without a belt or airbag, the 3D dummy's HIC can come out lower than with both (the SF90 at 40 and 56 km/h, the Civic and GT-R at 40): the steering wheel stops the chest and the head only skims the sloping windshield. So read HIC together with the chest and neck figures, which are nearly always worse unbelted. The dummy's neck is a rigid link that can't break, so in unbelted crashes at 80–90 km/h it carries up to 18 kN, several times what a real neck could.
   - The side-impact dummy works in one plane and leaves out the legs; in the side-impact lab it moves the 3D dummy segment by segment.
   - The whiplash seat is generic.
   - The pedestrian is a single 2D chain, so the arms and far leg only follow it in the 3D view.
   - Emergency braking is a rule-based model of one system, not a particular product.
-- **The GPU solver doesn't cover everything.** It covers every crash the labs set up, but not the brick wall. Parts don't come off and tyres don't burst, and friction heat isn't in its energy books. At today's lattice size it is slower than the CPU.
+- **The GPU solver doesn't cover everything.** A brick wall with several cars runs on the CPU. Loose parts push back on the car a batch late (1 ms during the pulse), and what breaks later than 0.3 s can differ from the CPU's run. At today's lattice size it is slower than the CPU.
 - **Race.**
-  - The crash solver works on flat ground, so a crash on a hill is drawn at the ground's height where it happened. On a slope or a ramp the wreck can sit a little into or above the surface. The kerbs are only drawn, not raised.
-  - Props touch each other only as spheres, and they don't land on cars: a falling street light can pass through a roof.
-  - Only your crashes run the lattice solver. Rivals and traffic wreck as rigid bodies, because the solver runs slower than real time during an impact, which is also why the crash camera is in slow motion.
+  - A kerb jolts a car's body but doesn't change its path, and the crash solver leaves the kerbs out.
+  - A prop that lands on a car doesn't push it or dent it, and props pass through the wreck while the crash camera shows it.
+  - Rivals' own crashes bend one at a time, within 70 m of the camera, and only for show: the race moves the wreck as a rigid body, and the highlights show it undamaged. The solver runs slower than real time during an impact, so the metal folds over a few tenths of a second. Rivals farther off, and traffic hit by traffic, stay in one piece.
   - Very hard head-on hits (about 150 km/h and up, square into a wall) can tip the car onto its nose. That is the solver's own behaviour, also seen in the simulator's rigid-barrier test.
   - Opponent driving is a set of rules (speed profile, pure pursuit, lane choice), not a learned driver.
   - The touch controls, the phone layout of the car select and the driver's-seat camera were tested with simulated touches in desktop Chrome at phone sizes, not on a real phone; how smoothly the city runs on a phone isn't measured.
+  - The automatic picture quality was tested by overloading the development machine's graphics card: with the city drawn at 8K it went from 48 ms a frame to 17.5 ms in four steps. It hasn't been measured on the target laptop or phone.
 - **Saving a video** needs WebCodecs. The first time, it loads mp4-muxer from the CDN.
-- **Performance.** The brick-wall computation takes several seconds on a laptop. The phone layout works but is cramped.
+- **Performance.** The brick-wall computation takes several seconds on a laptop, in the background. The phone layout works but is cramped.
 
 ---
 
@@ -2523,6 +2629,9 @@ js/
                   vehicles, contacts, destruction, recording, crash pulse, intrusion measurement,
                   the cabin around the driver for the dummy (cabinInput)
   gpu-lattice.js  the optional WebGPU solver for the lattice (WGSL compute)
+  crash-worker.js runs the simulator's and the labs' crashes in a Web Worker
+  quality.js      picture quality, adjusted to the frame rate (all three apps)
+  post.js         the finishing pass for all three apps: occlusion, reflections, motion blur, bloom, grade; clouds
   occupant.js     3D frontal dummy, side-impact dummy, organ model, J211 filters, injury criteria
   guidance.js     PID speed control and pure-pursuit steering for the approach
   whiplash.js     rear-impact sled and the 24-vertebra dummy
@@ -2562,11 +2671,12 @@ js/
     traffic.js    the schedule driven on its lanes (Intelligent Driver Model, red lights, late braking);
                   the bus, box truck and gas tanker
     wrecks.js     the pile-up: rigid wrecks with sphere hulls, damage, fire and explosions, the cash ledger
-    look.js       dusk, the heavy vehicles' meshes, dents, explosions and fires, lights, bloom, shake
+    look.js       dusk, the heavy vehicles' meshes, drawing the dents, explosions and fires, lights, bloom, shake
     game.js       an attempt: select, countdown, the crash and its hand-over to the pile-up, score, HUD, results, drone replay
 models/           generated vehicle models (Draco GLB as base64) and physics data: the garage's vehicles and the
                   Destruction semi; sides.js, the lineup's side views
 docs/garage-gdd.md  the game design document for the twelve vehicles
+docs/validation.md  the 56 km/h barrier crash against real crash tests
 media/            the home page's trailers (crash tests, Race and Destruction, each also in 9:16 for phones), background loop, posters and pictures (destruction.jpg: the Destruction card)
 media/race/       the Race game's textures and sky (generated by fetch-race-assets.py)
 media/music/      the soundtrack: the MP3s and their base64 wrappers for the pages (build-music.js)
@@ -2575,6 +2685,8 @@ media/sfx/        the games' sound-effect clips, cut from them (sounds.js, writt
 media/readme/     this README's pictures, captured from the website (readme-images.js)
 tools/
   headless-check.js     physics and lab checks in Node
+  validate-check.js     the 56 km/h barrier crash against public NHTSA crash tests, in Node
+  validation/           the tests' data, and the script that fetches it
   race-check.js         the Race game's level, cars, near misses, walls, slams, takedown rules, score and a full AI race, in Node
   destruction-check.js  the Destruction mode's junction, traffic, pile-up, wrecks and score, in Node
   gpu-check.js          the GPU solver against the CPU solver, in headless Chrome
@@ -2588,7 +2700,7 @@ tools/
   trailer.js            the trailer's shot list, cameras, titles and recorder
   trailer-music.js      the trailers' soundtracks, synthesised with Web Audio
   trailer-kit.js        the trailers' recorder, edit and compositor (16:9 and 9:16 from square takes)
-  full-trailer.js       the full trailer for YouTube: the song's cut and beats, the takes, the shot list, the sound mix
+  full-trailer.js       the YouTube trailers: the songs' cuts and beats, the takes, the shot lists, the sound mix
   race-trailer.js       the Race trailer: its director, scripted takes and shot list
   destruction-trailer.js  the Destruction trailer: the flyover, the gold run and its shot list
   encode-video.py       encodes the video with Blender's FFmpeg
@@ -2734,3 +2846,8 @@ Every entry was checked against the original publication, standard or protocol. 
 
 77. <a id="ref-77"></a>Treiber, M., Hennecke, A., Helbing, D. (2000). Congested traffic states in empirical observations and microscopic simulations. *Physical Review E* 62(2), 1805–1824. [doi](https://doi.org/10.1103/PhysRevE.62.1805)
 78. <a id="ref-78"></a>Gottschalk, S., Lin, M. C., Manocha, D. (1996). OBBTree: a hierarchical structure for rapid interference detection. *Proc. SIGGRAPH ’96*, 171–180. [doi](https://doi.org/10.1145/237170.237244)
+
+**The dummy's lower legs**
+
+79. <a id="ref-79"></a>Mertz, H. J. (1993). Anthropomorphic test devices. In Nahum, A. M., Melvin, J. W. (eds.), *Accidental Injury: Biomechanics and Prevention*, 66–84. Springer. [doi](https://doi.org/10.1007/978-1-4757-2264-2_4)
+80. <a id="ref-80"></a>de Leva, P. (1996). Adjustments to Zatsiorsky-Seluyanov's segment inertia parameters. *Journal of Biomechanics* 29(9), 1223–1230. [doi](https://doi.org/10.1016/0021-9290%2895%2900178-6)

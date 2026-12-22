@@ -1,13 +1,15 @@
 /* Headless physics check: runs approach -> impact -> occupant for a set of scenarios in Node and
  * prints the key numbers. Exits non-zero if a run produces NaN, gains energy, misses contact, or
  * fails one of the destruction checks.
- *   node tools/headless-check.js            (all scenarios)
+ *   node tools/headless-check.js            (all scenarios, shared out over half the processor's threads)
  *   node tools/headless-check.js rigid56    (scenarios whose name contains "rigid56")
+ *   --jobs 1   (either of them in one process, the output in a fixed order)
  *
  * Lab-car scenarios: the original 13 crashes and the standing-wall test.
  * Imported cars (lexus, mustang): crashes in both damage modes, checked for what comes off, plus
  * a car standing still, a coasting car, a spinning free wheel, a dropped wheel, a half time step
- * and destruction on/off.
+ * and destruction on/off. Loose parts and bricks stay out of the car's body, and the
+ * hood swings on its hinges before it breaks away.
  */
 'use strict';
 const path = require('path');
@@ -44,8 +46,37 @@ const carScenarios = [
   { tag: 'brick56', kmh: 56, barrier: 'brick', damage: 'realistic' },
   { tag: 'brick56-dramatic', kmh: 56, barrier: 'brick', damage: 'dramatic' },
 ];
-const filter = process.argv[2];
-let failures = 0;
+const args = process.argv.slice(2);
+const option = (name) => { const i = args.indexOf(name); return i < 0 ? null : args.splice(i, 2)[1]; };
+const jobs = Number(option('--jobs')) || Math.max(1, Math.min(12, require('os').availableParallelism() >> 1));
+const shard = option('--shard'), [mine, shards] = shard ? shard.split('/').map(Number) : [0, 1];   // (a child's share: every shards-th scenario)
+const filter = args[0];
+if (!shard && jobs > 1) { runShards(); return; }
+let failures = 0, seen = 0, ran = 0;
+const want = (name) => (!filter || name.includes(filter)) && seen++ % shards === mine && ++ran > 0;
+
+// the whole check as `jobs` processes, each with its share of the scenarios
+function runShards() {
+  const { spawn } = require('child_process'), t0 = Date.now();
+  let left = jobs, bad = 0, ran = 0;
+  for (let i = 0; i < jobs; i++) {
+    const p = spawn(process.execPath, [__filename, ...(filter ? [filter] : []), '--shard', `${i}/${jobs}`], { stdio: ['ignore', 'pipe', 'inherit'] });
+    let out = '';
+    p.stdout.setEncoding('utf8');
+    p.stdout.on('data', (d) => { out += d; });
+    p.on('close', (code) => {
+      const end = /\n?(\d+) scenarios? run, (\d+) with problems\n$/.exec(out);
+      if (end) { ran += +end[1]; bad += +end[2]; out = out.slice(0, end.index); }
+      if (!end || (code !== 0) !== (+end[2] > 0)) { bad++; out += `\n=== process ${i} stopped early (exit code ${code}) PROBLEM\n`; }
+      process.stdout.write(out);
+      if (--left) return;
+      console.log(`\n${ran} scenarios in ${((Date.now() - t0) / 1000).toFixed(0)} s, ${jobs} processes`);
+      if (!ran) { bad++; console.log(`no scenario's name contains "${filter}"`); }
+      console.log(bad ? `${bad} scenario(s) with problems` : 'all scenarios ran without NaN, energy gain, missed contact or failed destruction checks');
+      process.exit(bad ? 1 : 0);
+    });
+  }
+}
 
 function hasNaN(arr) { for (let i = 0; i < arr.length; i++) if (!Number.isFinite(arr[i])) return true; return false; }
 function approachTo(V, kmh, angleDeg, massKg) {
@@ -68,7 +99,7 @@ function energyProblems(res, problems) {
 
 // ---------------------------------------------------------------- lab car (the original baseline)
 for (const sc of scenarios) {
-  if (filter && !sc.name.includes(filter)) continue;
+  if (!want(sc.name)) continue;
   const massKg = MASS[sc.mass], speed = sc.kmh / 3.6, angle = sc.angle * Math.PI / 180;
   const C = Phys.CAR, ax = Phys.axles();
   const app = Guid.createApproach({ speed, angle, massKg, wheelbase: ax.wheelbase, rearToCenter: -ax.rearX, length: C.length, width: C.width });
@@ -115,7 +146,7 @@ for (const sc of scenarios) {
 }
 // Standing-wall check: every brick awake, no car contact. A wall that can't hold itself up
 // (e.g. joints that act as ball joints) drifts or breaks here.
-if (!filter || 'wall-stands'.includes(filter)) {
+if (want('wall-stands')) {
   const sim = Phys.createImpactSim({ massKg: 1500, stiffness: 'standard', barrier: 'brick', wallStrength: 'weak', pose: { x: -60, z: 0, heading: 0 }, speed: 0, wakeAll: true });
   const p0 = [], pos = [0, 0, 0], q = [0, 0, 0, 0];
   for (let b = 0; b < sim.nb; b++) { sim.brickPose(b, pos, q); p0.push(pos.slice()); }
@@ -147,7 +178,7 @@ for (const key of Veh.keys.filter(k => k !== 'lab')) {
   const V = Veh.get(key);
   for (const sc of carScenarios) {
     const name = `${key}-${sc.tag}`;
-    if (filter && !name.includes(filter)) continue;
+    if (!want(name)) continue;
     const res = crash(V, sc), m = res.metrics, problems = [];
     const { minResidual } = energyProblems(res, problems);
     for (const c of res.spawnChecks) {
@@ -173,7 +204,7 @@ for (const key of Veh.keys.filter(k => k !== 'lab')) {
   }
 
   // standing still: nothing may come off, break or drift
-  if (!filter || `${key}-stands`.includes(filter)) {
+  if (want(`${key}-stands`)) {
     const sim = Phys.createImpactSim({ vehicle: V, massKg: V.massKg, stiffness: 'standard', barrier: 'rigid', pose: { x: -60, z: 0, heading: 0 }, speed: 0, minDuration: 1.0 });
     sim.advance(1e9);
     const res = sim.finalize(), P = res.frames.pos, a = P[Math.min(P.length - 1, Math.round(P.length * 0.5))], b = P[P.length - 1];
@@ -185,7 +216,7 @@ for (const key of Veh.keys.filter(k => k !== 'lab')) {
     if (!ok) failures++;
   }
   // coasting at 30 km/h with nothing to hit: the wheels must roll, not slide
-  if (!filter || `${key}-coast`.includes(filter)) {
+  if (want(`${key}-coast`)) {
     const v0 = 30 / 3.6;
     const sim = Phys.createImpactSim({ vehicle: V, massKg: V.massKg, stiffness: 'standard', barrier: 'rigid', pose: { x: -80, z: 0, heading: 0 }, speed: v0, minDuration: 0.8 });
     sim.advance(1e9);
@@ -195,7 +226,7 @@ for (const key of Veh.keys.filter(k => k !== 'lab')) {
     if (!ok) failures++;
   }
   // a free wheel spinning at 130 rad/s, tilted 5 degrees, high above the ground for 2 s
-  if (!filter || `${key}-freewheel`.includes(filter)) {
+  if (want(`${key}-freewheel`)) {
     const sim = Phys.createImpactSim({ vehicle: V, massKg: V.massKg, stiffness: 'standard', barrier: 'rigid', pose: { x: -80, z: 0, heading: 0 }, speed: 0, minDuration: 2.0 });
     const tilt = 5 * Math.PI / 180, w = 130;
     const b = sim.testWheel('RL', [-80, 40, 0], [0, 0, 0], [0, w * Math.sin(tilt), -w * Math.cos(tilt)]);
@@ -209,7 +240,7 @@ for (const key of Veh.keys.filter(k => k !== 'lab')) {
     if (!ok) failures++;
   }
   // a wheel dropped while sliding at 8 m/s: it must end up rolling (or at rest), not sliding or sinking
-  if (!filter || `${key}-dropwheel`.includes(filter)) {
+  if (want(`${key}-dropwheel`)) {
     const sim = Phys.createImpactSim({ vehicle: V, massKg: V.massKg, stiffness: 'standard', barrier: 'rigid', pose: { x: -80, z: 0, heading: 0 }, speed: 0, minDuration: 2.0 });
     const R = V.wheelRadius;
     const b = sim.testWheel('RL', [-90, R + 0.3, 5], [8, 0, 0], [0, 0, 0]);
@@ -225,7 +256,7 @@ for (const key of Veh.keys.filter(k => k !== 'lab')) {
 // half the time step: the same parts must come off, at about the same times (within 5 ms: their
 // strains differ by 2-5% between the two step sizes, which moves a gradual threshold crossing by a
 // few milliseconds)
-if (Veh.specs.lexus && (!filter || 'lexus-halfstep'.includes(filter))) {
+if (Veh.specs.lexus && want('lexus-halfstep')) {
   const V = Veh.get('lexus'), sc = { kmh: 100, damage: 'realistic' };
   const a = crash(V, sc), b = crash(V, sc, { dtScale: 0.5 });
   const list = (r) => r.debris.map(d => short(d.name) + (d.key || '')).sort().join(',');
@@ -239,7 +270,7 @@ if (Veh.specs.lexus && (!filter || 'lexus-halfstep'.includes(filter))) {
 }
 // destruction on vs off: losing the panels must not change the pulse the dummy feels much
 // (56 km/h Dramatic, where the bumper and hood come off at a survivable severity)
-if (Veh.specs.lexus && (!filter || 'lexus-onoff'.includes(filter))) {
+if (Veh.specs.lexus && want('lexus-onoff')) {
   const V = Veh.get('lexus'), off = Object.assign({}, V, { parts: null, hubs: null }), sc = { kmh: 56, damage: 'dramatic' };
   const a = crash(V, sc), b = crash(off, sc);
   const qa = Occ.simulate(a.pulse, { belt: true, airbag: true, interior: V.interior }).metrics, qb = Occ.simulate(b.pulse, { belt: true, airbag: true, interior: V.interior }).metrics;
@@ -258,7 +289,7 @@ function labCheck(name, ok, detail) {
 }
 const residualOk = (res) => { const p = []; energyProblems(res, p); return p; };
 const maxMeasure = (res, u, nm, axis, sign) => { const M = res.units[u].measure, q = M.names.indexOf(nm); let m = -Infinity; for (const f of M.frames) m = Math.max(m, sign * f[3 * q + axis]); return m; };
-if (Veh.specs.lexus && (!filter || 'lab-overlap'.includes(filter))) {
+if (Veh.specs.lexus && want('lab-overlap')) {
   const V = Veh.get('lexus'), W = V.width, run = (ov, honeycomb) => {
     const app = approachTo(V, 64, 0, V.massKg), st = app.state, face = honeycomb ? Phys.HONEYCOMB.main.depth + Phys.HONEYCOMB.bumper.depth : 0;
     while (app.gap() > 0.01 + st.v * 0.004 + face) app.step(0.001);
@@ -284,8 +315,24 @@ if (Veh.specs.lexus && (!filter || 'lab-overlap'.includes(filter))) {
   for (let p = 0; p <= end && p * fixed.poseStride < fixed.pose.length; p++) pushed = Math.max(pushed, fixed.pose[p * fixed.poseStride + i] - moving.pose[p * moving.poseStride + i]);
   labCheck('overlap-occupant', Number.isFinite(moving.metrics.hic15) && toe > 0.08 && pushed > 0.05,
     `25% rigid: toe pan back ${(toe * 100).toFixed(1)} cm, left foot ${(pushed * 100).toFixed(1)} cm further back than with a fixed cabin (must be over 5 cm); femur ${(moving.metrics.femur / 1000).toFixed(2)} vs ${(fixed.metrics.femur / 1000).toFixed(2)} kN, HIC15 ${moving.metrics.hic15.toFixed(0)} vs ${fixed.metrics.hic15.toFixed(0)}`);
+  // the tibia index is worse without a belt or airbag (the knees go further forward); the arms keep
+  // their length, start with both hands on the wheel on their own sides and are thrown off it
+  const loose = Occ.simulate(small.pulse, { belt: false, airbag: false, interior: V.interior, cabin: cab }).metrics.tibiaIndex, ti = moving.metrics.tibiaIndex, PT = Occ.PARTICLES;
+  let stretch = 0, thrown = 0;
+  const gap = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]), start = Occ.poseAt(moving, 0);
+  for (let p = 0; p * moving.poseStride < moving.pose.length; p++) {
+    const s = Occ.poseAt(moving, p * moving.dt * moving.poseEvery);
+    for (const [k, sh] of [[0, PT.SHL], [6, PT.SHR]]) {
+      const e = s.arms.subarray(k, k + 3), h = s.arms.subarray(k + 3, k + 6);
+      stretch = Math.max(stretch, Math.abs(gap(e, s.p3.subarray(3 * sh, 3 * sh + 3)) - 0.29), Math.abs(gap(e, h) - 0.29));
+      thrown = Math.max(thrown, Math.hypot(...[0, 1, 2].map(c => h[c] - s.hub[c] - start.arms[k + 3 + c])));
+    }
+  }
+  const across = start.arms[11] - start.arms[5];   // right hand to the right of the left one
+  labCheck('overlap-limbs', ti > 0.02 && loose > ti && stretch < 0.01 && across > 0.2 && thrown > 0.1,
+    `25% rigid: tibia index ${ti.toFixed(2)}, unrestrained ${loose.toFixed(2)} (must be more); arms stretch at most ${(stretch * 1000).toFixed(1)} mm (10), hands ${(across * 100).toFixed(0)} cm apart on the wheel, thrown up to ${(thrown * 100).toFixed(0)} cm off it (at least 10)`);
 }
-if (Veh.specs.lexus && (!filter || 'lab-multi'.includes(filter))) {
+if (Veh.specs.lexus && want('lab-multi')) {
   const lab = Veh.get('lab'), lex = Veh.get('lexus');
   const run = (A, mA, B, mB, kmh) => {
     const fa = A.xMin + A.length, fb = B.xMin + B.length, v = kmh / 3.6, gap = 0.02 + 2 * v * 0.004;
@@ -304,7 +351,7 @@ if (Veh.specs.lexus && (!filter || 'lab-multi'.includes(filter))) {
   labCheck('multi', !pr.length && sym < 0.05 && ratio > 1.6 && ratio < 2.4 && dp < 0.02,
     `equal cars at 56 km/h: dV ${(dv(eq, 0) * 3.6).toFixed(1)} / ${(dv(eq, 1) * 3.6).toFixed(1)} km/h; 1,200 kg vs 2,400 kg at 64 km/h: dV ${(dv(mm, 0) * 3.6).toFixed(1)} / ${(dv(mm, 1) * 3.6).toFixed(1)} km/h (ratio ${ratio.toFixed(2)}, mass ratio 2), momentum change over 30 ms ${(dp * 100).toFixed(2)}%${pr.length ? '; ' + pr.join('; ') : ''}`);
 }
-if (Veh.specs.lexus && (!filter || 'lab-side'.includes(filter))) {
+if (Veh.specs.lexus && want('lab-side')) {
   const V = Veh.get('lexus'), H = V.hPoint, W = V.width;
   const run = (kind, steel) => {
     const units = [{ vehicle: V, massKg: V.massKg, stiffness: 'standard', damage: 'realistic', pose: { x: 0, z: 0, heading: 0 }, speed: 0, structure: { steel } }];
@@ -321,13 +368,48 @@ if (Veh.specs.lexus && (!filter || 'lab-side'.includes(filter))) {
   labCheck('side', !pr.length && !nan && bp(mild) > 15 && bp(uhss) < 15 && on.hic36 < off.hic36,
     `barrier 37 mph: B-pillar ${bp(mild).toFixed(1)} cm mild (must exceed 15), ${bp(uhss).toFixed(1)} cm hot-stamped (must stay under); pole 20 mph: HIC36 ${on.hic36.toFixed(0)} with curtain, ${off.hic36.toFixed(0)} without, rib ${on.ribDeflMm.toFixed(1)} mm${pr.length ? '; ' + pr.join('; ') : ''}`);
 }
-if (!filter || 'lab-whiplash'.includes(filter)) {
+if (want('lab-whiplash')) {
   const good = WL.simulate({ strikeMph: 20, backset: 0.04, height: -0.03 }).metrics, far = WL.simulate({ strikeMph: 20, backset: 0.10, height: -0.06 }).metrics, hard = WL.simulate({ strikeMph: 30, backset: 0.04, height: -0.03 }).metrics;
   const nan = [good, far, hard].some(m => !Number.isFinite(m.t1PeakG) || !Number.isFinite(m.nic));
   labCheck('whiplash', !nan && good.contactMs > 0 && good.contactMs <= 70 && good.t1PeakG <= 9.5 && far.contactMs > 70 && hard.t1PeakG > good.t1PeakG,
     `20 mph, 4 cm backset: contact ${good.contactMs.toFixed(0)} ms, T1 ${good.t1PeakG.toFixed(2)} g (must pass both); 10 cm backset: contact ${far.contactMs.toFixed(0)} ms (must be late); 30 mph: T1 ${hard.t1PeakG.toFixed(1)} g`);
 }
-if (Veh.specs.lexus && (!filter || 'lab-restraint'.includes(filter))) {
+if (want('lab-wheel')) {
+  // no belt, no airbag: a head that goes over the steering wheel and drops in behind it must not be thrown
+  // back out through the front. That showed as a jump of over 300 g from one 0.1 ms step to the next (a
+  // head that hits the wheel or the glass from the front stays under 150)
+  const out = [];
+  let ok = true;
+  for (const [name, V, kmh, angle] of [['lab car', Phys.CAR, 80, 30], ['lexus', Veh.specs.lexus && Veh.get('lexus'), 56, 0]]) {
+    if (!V) continue;
+    const res = crash(V, { kmh, angle, damage: 'realistic' });
+    const o = Occ.simulate(res.pulse, { belt: false, airbag: false, interior: V.interior, cabin: Phys.cabinInput(res, 0) });
+    let jump = 0;
+    for (let i = 1; i < o.headAx.length; i++) jump = Math.max(jump, Math.hypot(o.headAx[i] - o.headAx[i - 1], o.headAy[i] - o.headAy[i - 1]) / 9.81);
+    ok = ok && jump < 200 && o.metrics.headPeakG > 80;   // (and the wheel still stops it)
+    out.push(`${name} ${kmh} km/h at ${angle} degrees: largest step ${jump.toFixed(0)} g (under 200), peak ${o.metrics.headPeakG.toFixed(0)} g (over 80), HIC15 ${o.metrics.hic15.toFixed(0)}`);
+  }
+  labCheck('wheel', ok, out.join('; '));
+}
+for (const key of Veh.keys) {   // (one scenario a car, so the processes share them)
+  if (!want('lab-neck-' + key)) continue;
+  // the neck's pull on the head in the slowest and hardest crashes, head on and at 30 degrees, with every mix
+  // of belt and airbag. The bound marks a numerical fault (those reached 30-400 kN); it is not a load a
+  // neck survives: this one is a rigid link that cannot break
+  const V = Veh.get(key), top = { kN: 0 };
+  for (const kmh of [40, 90]) for (const angle of [0, 30]) {
+    const res = crash(V, { kmh, angle, damage: 'realistic' }, { duration: 0.2 }), cabin = Phys.cabinInput(res, 0);
+    for (const [belt, airbag] of [[false, false], [false, true], [true, false], [true, true]]) {
+      const o = Occ.simulate(res.pulse, { belt, airbag, interior: V.interior, cabin });
+      for (let i = 0; i < o.n; i++) {
+        const kN = Math.hypot(o.neckFx[i], o.neckFz[i]) / 1000;
+        if (kN > top.kN || !Number.isFinite(kN)) Object.assign(top, { kN, run: `${kmh} km/h at ${angle} degrees, ${belt ? 'belt' : 'no belt'}, ${airbag ? 'airbag' : 'no airbag'}` });
+      }
+    }
+  }
+  labCheck('neck-' + key, top.kN < 20, `largest neck force ${top.kN.toFixed(1)} kN (under 20): ${top.run}`);
+}
+if (Veh.specs.lexus && want('lab-restraint')) {
   const V = Veh.get('lexus'), res = crash(V, { kmh: 56, damage: 'realistic' });
   const cabin = Phys.cabinInput(res, 0), q = (o) => Occ.simulate(res.pulse, Object.assign({ interior: V.interior, cabin }, o));
   const none = q({ belt: false, airbag: false }), belt = q({ belt: true, airbag: false, pretensioner: false, loadLimiter: false }), full = q({ belt: true, airbag: true });
@@ -335,7 +417,7 @@ if (Veh.specs.lexus && (!filter || 'lab-restraint'.includes(filter))) {
   const ok = none.metrics.hic15 > belt.metrics.hic15 && belt.metrics.hic15 > full.metrics.hic15 && Number.isFinite(org.brainMaxMm) && ph[0].t0 < ph[1].t0 && ph[1].t0 >= 0;
   labCheck('restraint', ok, `HIC15 unbelted ${none.metrics.hic15.toFixed(0)} > belt ${belt.metrics.hic15.toFixed(0)} > belt + limiter + airbags ${full.metrics.hic15.toFixed(0)}; collisions start at ${ph.map(p => ((p.t0 - res.T0) * 1000).toFixed(0)).join(' / ')} ms; brain ${org.brainMaxMm.toFixed(1)} mm, heart ${org.heartMaxMm.toFixed(1)} mm`);
 }
-if (Veh.specs.lexus && (!filter || 'lab-pedestrian'.includes(filter))) {
+if (Veh.specs.lexus && want('lab-pedestrian')) {
   const V = Veh.get('lexus'), kmh = 25 * 1.609344;
   const aeb = PED.simulate({ kmh, target: 'adult', aeb: true, bumper: 'foam', vehicle: V }), off = PED.simulate({ kmh, target: 'adult', aeb: false, bumper: 'foam', vehicle: V });
   const fast = PED.simulate({ kmh: 37 * 1.609344, target: 'adult', aeb: true, bumper: 'foam', vehicle: V });
@@ -349,7 +431,7 @@ if (Veh.specs.lexus && (!filter || 'lab-pedestrian'.includes(filter))) {
 // the pole; a box wall behaves like the rigid barrier, and the same at another angle; the glass
 // found while the run goes on (scanGlass) is exactly what finalize finds; a fast two-car crash
 // among obstacles stays sound.
-if (Veh.specs.lexus && (!filter || 'world'.includes(filter))) {
+if (Veh.specs.lexus && want('world')) {
   const crypto = require('crypto'), V = Veh.get('lexus'), H = V.hPoint, W = V.width, R = Phys.POLE_RADIUS;
   const hash = (r) => { const h = crypto.createHash('sha1'); for (const p of r.frames.pos) h.update(Buffer.from(p.buffer, p.byteOffset, p.byteLength)); h.update(JSON.stringify(r.glass)); h.update(JSON.stringify(r.events)); h.update(JSON.stringify(r.metrics)); return h.digest('hex'); };
   const check = (name, ok, detail) => { console.log(`=== ${name}: ${detail} ${ok ? 'OK' : 'PROBLEM'}`); if (!ok) failures++; };
@@ -416,18 +498,137 @@ if (Veh.specs.lexus && (!filter || 'world'.includes(filter))) {
     if (!r.contact) pm.push(`${nm}: no contact`);
     if (hasNaN(r.frames.pos[r.frames.pos.length - 1])) pm.push(`${nm}: NaN`);
   }
+  // a takedown as the Race game starts it: tumbling, 0.35 m up, on flat road (its low wheels would
+  // start in the road) and against a low, thin barrier (it comes down on it from above): no energy
+  // from nowhere
+  const tk = [], barrier = { boxes: [{ x: 3.2, z: 0, hx: 0.1, hz: 20, angle: -0.35, height: 0.8, top: true }] };
+  for (const [nm, world] of [['open road', { boxes: [{ x: 30, z: 0, hx: 1, hz: 10, angle: 0, height: 3 }] }], ['barrier', barrier]]) for (const side of [-1, 1]) {
+    const r = run({ barrier: 'world', world, duration: 0.8, minDuration: 0.6, vehicles: [unit({ damage: 'dramatic', pose: { x: -V.xMin - V.length, z: 0, heading: 0 }, velocity: [40, 0], lift: 0.35, vy: 6, roll: side * 0.5, pitch: -0.08, yawRate: side * 2.5 })] });
+    const m = Math.min(...r.frames.energy.map(e => e.contactSolver)) / r.metrics.energyInitial;
+    tk.push([nm, m, !(m > -0.01) || hasNaN(r.frames.pos[r.frames.pos.length - 1])]);
+  }
+  check('world-takedown', !tk.some(q => q[2]), `the energy gained: ${tk.map(([nm, m]) => `${nm} ${(-100 * m).toFixed(1)}%`).join(', ')} (under 1%)`);
   check('world-moving', !pm.length && Math.abs(vPush / 15 - 1) < 0.2 && vDrag > 0.3 * 15 && yAir0 > 2.5 && yAir < 1.3 && yRoof > 1.6 + 0.6 && yRoof < 1.6 + 1.1,
     `a box at 15 m/s into a car's side: the car leaves at ${vPush.toFixed(1)} m/s (within 20%); into the side of one crossing at 15 m/s: dragged to ${vDrag.toFixed(1)} m/s after 0.3 s (over 4.5); started 2 m up: centre ${yAir0.toFixed(2)} m, landed at ${yAir.toFixed(2)} m; dropped on a 1.6 m roof: rests at ${yRoof.toFixed(2)} m${pm.length ? '; ' + pm.join('; ') : ''}`);
 }
 
 // after the crash (js/fire.js): steam once the radiator is crushed; fire only when the engine is
 // driven back toward the firewall, which a 56 km/h barrier test must not do and a 100 km/h one does
-if (Veh.specs.lexus && (!filter || 'fire'.includes(filter))) {
+if (Veh.specs.lexus && want('fire')) {
   const Fire = require(path.join(__dirname, '../js/fire.js'));
   const V = Veh.get('lexus'), f56 = Fire.assess(crash(V, { kmh: 56, damage: 'realistic' }), 0), f100 = Fire.assess(crash(V, { kmh: 100, damage: 'realistic' }), 0);
   labCheck('fire', f56.steam && !f56.fire && f100.fire,
     `56 km/h: engine back ${(f56.engineBack * 100).toFixed(0)} cm, steam ${f56.steam}, fire ${f56.fire} (must be steam only); 100 km/h: engine back ${(f100.engineBack * 100).toFixed(0)} cm, fire ${f100.fire} (must burn; rule: ${Fire.ENGINE_BACK * 100} cm)`);
 }
 
-console.log(failures ? `\n${failures} scenario(s) with problems` : '\nall scenarios ran without NaN, energy gain, missed contact or failed destruction checks');
+// loose parts and bricks against the car's body (physics.js hullContacts): 150 km/h Dramatic. Every
+// sample point of every part is looked up in the deformed lattice, cell by cell (not the solver's own
+// way): from 0.35 s after a part has come off, none of it is more than 25 cm inside the body, and at
+// the end not more than 5 cm (without the contact the Lexus's hood spends a second 70 cm deep in the
+// cabin). Bricks stop outside it.
+{
+  const hullCase = (name, V, cfg) => {
+    if (!want(name)) return;
+    const { G2, st } = (() => { const a = approachTo(V, 150, 0, V.massKg); return { G2: a.pose(), st: a.state }; })();
+    const sim = Phys.createImpactSim(Object.assign({ vehicle: V, massKg: V.massKg, stiffness: 'standard', damage: 'dramatic', pose: G2, speed: st.v, yawRate: st.yawRate }, cfg));
+    sim.advance(1e9);
+    const r = sim.finalize(), car = r.units[0].car, T = r.frames.t, problems = residualOk(r);
+    const local = r.debris.map(d => partPoints(V, car, d));
+    let deep = -1, who = '', end = -1, last = '', bricks = 0, nearest = Infinity;
+    for (let k = 0; k < T.length; k += 6) {
+      const X = r.frames.pos[k], B = r.frames.bricks[k], at = (b, l) => { const w = turn(B.subarray(7 * b + 3, 7 * b + 7), l); return [w[0] + B[7 * b], w[1] + B[7 * b + 1], w[2] + B[7 * b + 2]]; };
+      if (k % 12 === 0) r.debris.forEach((d, i) => { if (d.free !== null && T[k] > d.free + 0.35) for (const l of local[i]) { const e = hullDepth(car, X, at(d.body, l)); if (e > deep) { deep = e; who = short(d.name) + (d.key || ''); } } });
+      if (k + 6 >= T.length) r.debris.forEach((d, i) => { if (d.free !== null) for (const l of local[i]) { const e = hullDepth(car, X, at(d.body, l)); if (e > end) { end = e; last = short(d.name) + (d.key || ''); } } });
+      if (r.nbWall) {   // the windshield's middle, and the brick centres nearest to it
+        const ws = Phys.embedPoint, id = new Int32Array(8), t = new Float64Array(3), w = [0, 0, 0], g = V.interior, H = V.hPoint;
+        ws(car, H[0] + (g.wsA[0] + g.wsB[0]) / 2, H[1] + (g.wsA[1] + g.wsB[1]) / 2, 0, id, 0, t, 0, null); Phys.embeddedPos(X, id, 0, t, 0, w);
+        for (let b = 0; b < r.nbWall; b++) { const p = at(b, [0, 0, 0]); nearest = Math.min(nearest, Math.hypot(p[0] - w[0], p[1] - w[1])  + Math.max(0, Math.abs(p[2] - w[2]) - V.width / 2)); if (hullDepth(car, X, p) > 0.12) bricks++; }
+      }
+    }
+    if (deep > 0.25) problems.push(`${who} ${(deep * 100).toFixed(0)} cm inside the body`);
+    if (end > 0.05) problems.push(`${last} ends ${(end * 100).toFixed(0)} cm inside the body`);
+    if (bricks) problems.push(`${bricks} brick positions inside the body`);
+    if (r.nbWall && nearest > 0.6) problems.push('no brick reached the windshield');
+    if (problems.length) failures++;
+    console.log(`=== ${name}: ${r.debris.length} parts off, ${deep > 0 ? `deepest inside the body ${(deep * 100).toFixed(0)} cm (${who})` : 'none inside the body'} 0.35 s after coming off and later (25 cm allowed), ${end > 0 ? `${(end * 100).toFixed(0)} cm (${last})` : 'none'} at the end (5 cm)${r.nbWall ? `; bricks came within ${(nearest * 100).toFixed(0)} cm of the windshield, ${bricks} got in` : ''} ${problems.length ? 'PROBLEM: ' + problems.join('; ') : 'OK'}`);
+  };
+  for (const key of ['lexus', 'mustang']) if (Veh.specs[key]) {
+    hullCase(`${key}-hull`, Veh.get(key), { barrier: 'rigid' });
+    hullCase(`${key}-hull-brick`, Veh.get(key), { barrier: 'brick', wallStrength: 'weak' });
+  }
+}
+// hinges (physics.js openPart): at 100 km/h Dramatic the hood stands up about its rear edge before it
+// breaks away. Measured from the recorded poses: its turn about the car's side axis, against the
+// cabin's own, and how far its hinge line strays from the lattice while it hangs on it
+for (const key of ['lexus', 'mustang']) if (Veh.specs[key] && want(`${key}-hinge`)) {
+  const V = Veh.get(key), r = crash(V, { kmh: 100, damage: 'dramatic' }), car = r.units[0].car, d = r.debris.find(q => /Hood/.test(q.name)), F = r.frames, problems = [];
+  const x0 = Math.min(...V.parts.find(p => p.name === d.name).samples.map(s => s[0])), id = new Int32Array(8), t = new Float64Array(3);
+  const rear = V.parts.find(p => p.name === d.name).samples.filter(s => s[0] < x0 + 0.1), at = (X, s) => { const w = [0, 0, 0]; Phys.embedPoint(car, s[0], s[1], s[2], id, 0, t, 0, null); Phys.embeddedPos(X, id, 0, t, 0, w); return w; };
+  const mean = (a) => [0, 1, 2].map(c => a.reduce((s, p) => s + p[c], 0) / a.length), back = [-d.quat[0], -d.quat[1], -d.quat[2], d.quat[3]];
+  const m0 = mean(rear.map(s => at(d.X, s))), line = turn(back, m0.map((v, c) => v - d.pos[c]));
+  let most = 0, stray = 0;
+  for (let k = 0; k < F.t.length; k++) {
+    if (F.t[k] < d.t || d.free === null || F.t[k] > d.free) continue;
+    const o = 7 * d.body, q = F.bricks[k].subarray(o + 3, o + 7), ax = F.axes[k], f = turn(q, turn(back, [1, 0, 0])), h = turn(q, line).map((v, c) => v + F.bricks[k][o + c]), l = mean(rear.map(s => at(F.pos[k], s)));
+    most = Math.max(most, (Math.atan2(f[1], f[0]) - Math.atan2(ax[4], ax[3])) * 180 / Math.PI);
+    stray = Math.max(stray, Math.hypot(h[0] - l[0], h[1] - l[1], h[2] - l[2]));
+  }
+  if (d.free === null) problems.push('never breaks away');
+  if (most < 45) problems.push('opens less than 45 degrees');
+  if (stray > 0.05) problems.push('leaves its hinge line');
+  if (problems.length) failures++;
+  console.log(`=== ${key}-hinge: 100 km/h Dramatic: the hood comes loose at ${(d.t * 1000).toFixed(0)} ms, opens to ${most.toFixed(0)} degrees (at least 45) and breaks away ${d.free === null ? 'never' : `at ${(d.free * 1000).toFixed(0)} ms`}; its rear edge within ${(stray * 100).toFixed(1)} cm of its hinge line (5) ${problems.length ? 'PROBLEM: ' + problems.join('; ') : 'OK'}`);
+}
+function turn(q, v) { const [x, y, z, w] = q, a = 2 * (y * v[2] - z * v[1]), b = 2 * (z * v[0] - x * v[2]), c = 2 * (x * v[1] - y * v[0]); return [v[0] + w * a + y * c - z * b, v[1] + w * b + z * a - x * c, v[2] + w * c + x * b - y * a]; }
+// a part's sample points (or a wheel's hub and rim) as offsets from its body's centre
+function partPoints(V, car, d) {
+  if (d.kind === 'wheel') { const out = [[0, 0, 0]]; for (let k = 0; k < 8; k++) for (const s of [-1, 1]) out.push([V.wheelRadius * Math.cos(k * Math.PI / 4), V.wheelRadius * Math.sin(k * Math.PI / 4), s * V.tireWidth / 2]); return out; }
+  const id = new Int32Array(8), t = new Float64Array(3), w = [0, 0, 0], back = [-d.quat[0], -d.quat[1], -d.quat[2], d.quat[3]];
+  return V.parts.find(p => p.name === d.name).samples.map((s) => { Phys.embedPoint(car, s[0], s[1], s[2], id, 0, t, 0, null); Phys.embeddedPos(d.X, id, 0, t, 0, w); return turn(back, [w[0] - d.pos[0], w[1] - d.pos[1], w[2] - d.pos[2]]); });
+}
+// how far world point p is inside the car's outline, carried by the deformed lattice X: found by
+// looking in every cell (-1: outside)
+function hullDepth(car, X, p) {
+  const C = car.spec, { nx, ny, nz } = C, id = [0, 0, 0, 0, 0, 0, 0, 0];
+  for (let i = 0; i < nx - 1; i++) for (let j = 0; j < ny - 1; j++) cell: for (let k = 0; k < nz - 1; k++) {
+    const lo = [1e9, 1e9, 1e9], hi = [-1e9, -1e9, -1e9];
+    for (let c = 0; c < 8; c++) {
+      const a = id[c] = car.grid[((i + (c & 1)) * ny + j + ((c >> 1) & 1)) * nz + k + (c >> 2)];
+      if (a < 0) continue cell;
+      for (let d = 0; d < 3; d++) { lo[d] = Math.min(lo[d], X[3 * a + d]); hi[d] = Math.max(hi[d], X[3 * a + d]); }
+    }
+    if (p.some((v, d) => v < lo[d] || v > hi[d])) continue;
+    const s = [0.5, 0.5, 0.5];
+    let near = false;
+    for (let it = 0; it < 12 && !near; it++) {   // Newton for the place in the cell
+      const f = [-p[0], -p[1], -p[2]], J = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
+      for (let c = 0; c < 8; c++) {
+        const w = [0, 1, 2].map(d => c >> d & 1 ? s[d] : 1 - s[d]);
+        for (let d = 0; d < 3; d++) { const x = X[3 * id[c] + d]; f[d] += w[0] * w[1] * w[2] * x; for (let e = 0; e < 3; e++) J[e][d] += (c >> e & 1 ? 1 : -1) * w[(e + 1) % 3] * w[(e + 2) % 3] * x; }
+      }
+      const cr = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]], dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+      const det = dot(J[0], cr(J[1], J[2]));
+      if (Math.abs(det) < 1e-12) break;
+      const q = [dot(f, cr(J[1], J[2])) / det, dot(J[0], cr(f, J[2])) / det, dot(J[0], cr(J[1], f)) / det];
+      for (let d = 0; d < 3; d++) s[d] -= Math.max(-0.6, Math.min(0.6, q[d]));
+      near = Math.hypot(...q) < 1e-6;
+    }
+    if (!near || s.some(v => v < -1e-3 || v > 1.001)) continue;
+    const u = car.colX[i] + s[0] * (car.colX[i + 1] - car.colX[i]) - C.xMin, y = C.yBottom + (j + s[1]) * car.sy, z = -C.latHalfW + (k + s[2]) * car.sz;
+    // the ways out of the undeformed outline, each measured in the deformed car
+    // (the half width at this height: that of the side panels there)
+    let half = 0;
+    for (const q of C.parts) if (/Door|Fender/.test(q.name)) for (const s of q.samples) if (Math.abs(s[1] - y) < 0.06) half = Math.max(half, Math.abs(s[2]));
+    half = half || C.width / 2;
+    const x = u + C.xMin, floor = C.yBottom - 0.12, out = [[x, Phys.topHeight(u, C), z], [x, y, half], [x, y, -half], [C.xMin, y, z], [C.xMin + C.length, y, z], [x, floor, z]];
+    if (y > out[0][1] || y < floor || Math.abs(z) > half || u < 0 || u > C.length) return -1;
+    const id8 = new Int32Array(8), t = new Float64Array(3), w = [0, 0, 0];
+    return Math.min(...out.map((r) => { Phys.embedPoint(car, r[0], r[1], r[2], id8, 0, t, 0, null); Phys.embeddedPos(X, id8, 0, t, 0, w); return Math.hypot(w[0] - p[0], w[1] - p[1], w[2] - p[2]); }));
+  }
+  return -1;
+}
+
+if (!shard && !ran) { failures++; console.log(`no scenario's name contains "${filter}"`); }
+if (shard) console.log(`\n${ran} scenarios run, ${failures} with problems`);
+else console.log(failures ? `\n${failures} scenario(s) with problems` : '\nall scenarios ran without NaN, energy gain, missed contact or failed destruction checks');
 process.exit(failures ? 1 : 0);

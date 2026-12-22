@@ -135,11 +135,13 @@ const VideoExport = (() => {
     while (t < play.tEnd && n < fps * 600) { t = Math.min(play.tEnd, t + dt * speedAt(t)); n++; }
     const frames = n + fps;
     busy = true; cancel = false;
+    const back = document.activeElement, off = document.querySelectorAll('#timeline, #results, #setup, header');
+    for (const el of off) el.inert = true;   // the keyboard too, not just the mouse
     const box = document.createElement('div');
-    box.className = 'panel center export-box';
+    box.className = 'panel center export-box'; box.setAttribute('role', 'dialog'); box.setAttribute('aria-label', 'Saving the video');
     box.innerHTML = '<h3>Saving the video</h3><div class="bar"><div></div></div><div class="comp-text"></div><button class="small">Cancel</button>';
     box.querySelector('button').addEventListener('click', () => { cancel = true; });
-    document.querySelector('#computing').parentElement.appendChild(box);
+    document.querySelector('#computing').parentElement.appendChild(box); box.querySelector('button').focus();
     const clock = () => {
       if (play.after > 0) return `+${((play.t - play.t0) + play.after).toFixed(1)} s  ·  real time`;
       const ms = (play.t - play.t0) * 1000, sp = speedAt(play.t);
@@ -162,6 +164,8 @@ const VideoExport = (() => {
       return null;
     } finally {
       busy = false; box.remove();
+      for (const el of off) el.inert = false;
+      if (back) back.focus();
       play.playing = false;
     }
   }

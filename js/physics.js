@@ -22,6 +22,24 @@ const DT_FINE = 1e-4;        // s, while the crash pulse runs
 const DT_COARSE = 5e-4;      // s, rebound and debris (1 ms gains energy with stiff bonded bricks)
 const FINE_WINDOW = 0.30;    // s after first contact
 
+// Math.hypot as V8 works it out (scaled by the largest, Kahan's sum), to the last bit, without the
+// call: the built-in one takes several times as long, and the solver needs thousands per step.
+function hypot2(a, b) {
+  a = Math.abs(a); b = Math.abs(b);
+  const m = a > b ? a : b;
+  if (m === 0) return 0;
+  const p = a / m, q = b / m, s = p * p;
+  return Math.sqrt(s + q * q) * m;
+}
+function hypot3(a, b, c) {
+  a = Math.abs(a); b = Math.abs(b); c = Math.abs(c);
+  let m = a > b ? a : b;
+  if (c > m) m = c;
+  if (m === 0) return 0;
+  const p = a / m, q = b / m, r = c / m, s1 = p * p, d2 = q * q, s2 = s1 + d2, d3 = r * r - ((s2 - s1) - d2);
+  return Math.sqrt(s2 + d3) * m;
+}
+
 // ------------------------------------------------------------------ vehicle
 // Vehicle specs live in vehicles.js; CAR is the original procedural car (the baseline).
 const VEHICLES = root.CrashVehicles || (typeof require === 'function' ? require('./vehicles.js') : null);
@@ -71,6 +89,9 @@ const PART_RULES = [   // [name prefix, mass (kg), detach strain]
   ['DEFORM_BumperF', 9, 0.165], ['DEFORM_BumperR', 7, 0.15], ['DEFORM_Hood', 15, 0.25], ['DEFORM_Fender', 4, 0.18],
   ['DEFORM_DoorF', 24, 0.06], ['DEFORM_DoorR', 20, 0.06], ['DEFORM_Trunk', 14, 0.15], ['BREAKAWAY_Mirror', 1.5, 0.05],
 ];
+// Hoods, doors and trunk lids first swing on their hinges (see openPart): how far they open (degrees),
+// and the pull that breaks the hinges (N, both together).
+const HINGE = { stop: { Hood: 100, Door: 75, Trunk: 95 }, force: 30000 };
 const WHEEL_DETACH_STRAIN = 0.30;  // mean plastic strain of the springs at the wheel mount
 const WHEEL_PUSH_DETACH = 0.45;    // m the hub is shoved back relative to the cabin
 const WHEEL_PUSH_BURST = 0.20;
@@ -390,7 +411,8 @@ function buildOffset(off) {
 
 /* World obstacles (the Race game): w = { boxes: [{ x, z, hx, hz, angle, height }], cyls: [{ x, z, r,
  * height }] } in world coordinates. A box's half-lengths hx and hz lie along its own axes, turned by
- * angle from +x toward +z (as a vehicle's heading). Upright shapes: horizontal normals, ground at y = 0.
+ * angle from +x toward +z (as a vehicle's heading). Upright shapes: horizontal normals, ground at y = 0
+ * (or uneven: w.ground, see groundHeight).
  * Options for a box (the Destruction mode's buses and tankers): vx, vz (m/s) move it at a steady
  * speed from where it is at the start; top: true gives it a roof to land on. */
 function buildWorld(w) {
@@ -407,6 +429,42 @@ function buildWorld(w) {
   for (const q of (w && w.cyls) || []) shapes.push({ box: false, x: q.x, z: q.z, r: q.r, height: q.height || 3, x0: q.x - q.r, x1: q.x + q.r, z0: q.z - q.r, z1: q.z + q.r });
   shapes.forEach((s, i) => { s.i = i; });
   return { shapes, active: shapes.slice(), moving };
+}
+/* Uneven ground for the world (the games' hills and ramps): g = { x0, z0, step, nx, nz, h } is a grid
+ * of heights (row by row along x), sloping evenly between its points and level beyond its edges. Where
+ * a cell is level at 0 the solver uses the flat ground at y = 0, as it does without a grid. */
+function groundHeight(g, x, z) {
+  const u = Math.max(0, Math.min(g.nx - 1.000001, (x - g.x0) / g.step)), w = Math.max(0, Math.min(g.nz - 1.000001, (z - g.z0) / g.step));
+  const i = u | 0, j = w | 0, a = u - i, b = w - j, o = j * g.nx + i;
+  return (g.h[o] * (1 - a) + g.h[o + 1] * a) * (1 - b) + (g.h[o + g.nx] * (1 - a) + g.h[o + g.nx + 1] * a) * b;
+}
+// the ground under (x, z) -> out: height and normal; false where it is level at 0
+function groundUnder(g, x, z, out) {
+  const u = Math.max(0, Math.min(g.nx - 1.000001, (x - g.x0) / g.step)), w = Math.max(0, Math.min(g.nz - 1.000001, (z - g.z0) / g.step));
+  const i = u | 0, j = w | 0, a = u - i, b = w - j, o = j * g.nx + i, h00 = g.h[o], h10 = g.h[o + 1], h01 = g.h[o + g.nx], h11 = g.h[o + g.nx + 1];
+  if (h00 === 0 && h10 === 0 && h01 === 0 && h11 === 0) return false;
+  const gx = ((h10 - h00) * (1 - b) + (h11 - h01) * b) / g.step, gz = ((h01 - h00) * (1 - a) + (h11 - h10) * a) / g.step, l = Math.sqrt(1 + gx * gx + gz * gz);
+  out[0] = (h00 * (1 - a) + h10 * a) * (1 - b) + (h01 * (1 - a) + h11 * a) * b;
+  out[1] = -gx / l; out[2] = 1 / l; out[3] = -gz / l;
+  return true;
+}
+// Bounds for leaving out nodes that are clear of the ground: the steepest cell of grid g, as (at least)
+// 1 / the smallest upward part of a normal ...
+function steepest(g) {
+  let m = 0;
+  for (let j = 0; j < g.nz; j++) for (let i = 0; i < g.nx; i++) {
+    const o = j * g.nx + i;
+    if (i) m = Math.max(m, Math.abs(g.h[o] - g.h[o - 1])); if (j) m = Math.max(m, Math.abs(g.h[o] - g.h[o - g.nx]));
+  }
+  return Math.sqrt(1 + 2 * m * m / (g.step * g.step)) + 1e-6;
+}
+// ... and the highest point (at least 0) of the cells under [x0, x1] x [z0, z1]
+function highest(g, x0, x1, z0, z1) {
+  const at = (v, n) => Math.max(0, Math.min(n - 1, Math.floor(v)));
+  const i0 = at((x0 - g.x0) / g.step, g.nx), i1 = at((x1 - g.x0) / g.step + 1, g.nx), j0 = at((z0 - g.z0) / g.step, g.nz), j1 = at((z1 - g.z0) / g.step + 1, g.nz);
+  let top = 0;
+  for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) if (g.h[j * g.nx + i] > top) top = g.h[j * g.nx + i];
+  return top;
 }
 // the moving boxes where they are at time t
 function placeWorld(world, t) {
@@ -429,7 +487,7 @@ function worldSDF(x, y, z, G3, list) {
       const dx = x - s.x, dz = z - s.z, u = dx * s.c + dz * s.s, w = -dx * s.s + dz * s.c;
       const qu = Math.abs(u) - s.hx, qw = Math.abs(w) - s.hz, su = u < 0 ? -1 : 1, sw = w < 0 ? -1 : 1;
       let nu, nw;
-      if (qu > 0 || qw > 0) { const ou = Math.max(qu, 0), ow = Math.max(qw, 0), l = Math.hypot(ou, ow) || 1e-9; d = l; nu = su * ou / l; nw = sw * ow / l; }
+      if (qu > 0 || qw > 0) { const ou = Math.max(qu, 0), ow = Math.max(qw, 0), l = hypot2(ou, ow) || 1e-9; d = l; nu = su * ou / l; nw = sw * ow / l; }
       else if (qu > qw) { d = qu; nu = su; nw = 0; }
       else { d = qw; nu = 0; nw = sw; }
       nx = nu * s.c - nw * s.s; nz = nu * s.s + nw * s.c;
@@ -437,11 +495,11 @@ function worldSDF(x, y, z, G3, list) {
         // the roof: above it, the distance to the box (its top face, or its top edge); inside,
         // pushed up when the top is the nearest face
         const up = y - s.height;
-        if (up > 0) { if (d > 0) { const l = Math.hypot(d, up); nx *= d / l; nz *= d / l; ny = up / l; d = l; } else { d = up; nx = 0; nz = 0; ny = 1; } }
+        if (up > 0) { if (d > 0) { const l = hypot2(d, up); nx *= d / l; nz *= d / l; ny = up / l; d = l; } else { d = up; nx = 0; nz = 0; ny = 1; } }
         else if (d < 0 && -up < -d) { d = up; nx = 0; nz = 0; ny = 1; }
       }
     } else {
-      const dx = x - s.x, dz = z - s.z, l = Math.hypot(dx, dz) || 1e-9;
+      const dx = x - s.x, dz = z - s.z, l = hypot2(dx, dz) || 1e-9;
       d = l - s.r; nx = dx / l; nz = dz / l;
     }
     if (d < best) { best = d; G3[0] = nx; G3[2] = nz; if (s.top) G3[1] = ny; else if (G3[1]) G3[1] = 0; worldHit = s; }
@@ -467,6 +525,26 @@ function measurePoints(spec) {
 }
 
 // ------------------------------------------------------------------ impact simulation
+// One pass over the lattice's springs (createImpactSim's sA, sB and SK): XPBD distance constraints with
+// damping (Macklin et al. 2016). flow(j, stretch) is called for a spring that yields. True if any did.
+function solveSprings(X, P, sA, sB, SK, nc, flow) {
+  let any = false;
+  for (let j = 0, k = 0; j < nc; j++, k = (k + 6) | 0) {
+    const a = sA[j], b = sB[j], a1 = (a + 1) | 0, a2 = (a + 2) | 0, b1 = (b + 1) | 0, b2 = (b + 2) | 0;
+    const ax = X[a], ay = X[a1], az = X[a2], bx = X[b], by = X[b1], bz = X[b2], dx = bx - ax, dy = by - ay, dz = bz - az;
+    const len = Math.sqrt(dx * dx + dy * dy + dz * dz);
+    if (len < 1e-9) continue;
+    // relative displacement this step along the constraint
+    const vp = (dx * (bx - P[b] - ax + P[a]) + dy * (by - P[b1] - ay + P[a1]) + dz * (bz - P[b2] - az + P[a2])) / len;
+    const r = SK[k], wa = SK[k + 4], wb = SK[k + 5], dl = -(len - r + SK[k + 1] * vp) / SK[k + 2], s = dl / len, sa = wa * s, sb = wb * s;
+    X[a] = ax - sa * dx; X[a1] = ay - sa * dy; X[a2] = az - sa * dz;
+    X[b] = bx + sb * dx; X[b1] = by + sb * dy; X[b2] = bz + sb * dz;
+    const el = len + (wa + wb) * dl - r, lim = SK[k + 3];
+    if (el > lim || el < -lim) { any = true; flow(j, el); }
+  }
+  return any;
+}
+
 /* cfg: { vehicle (a CrashVehicles spec; default the lab car), massKg, stiffness,
  *        barrier: 'rigid'|'brick'|'offset'|'pole'|'world'|'none', wallStrength, damage: 'realistic'|'dramatic',
  *        pose: { x, z, heading }, speed (m/s), yawRate (rad/s) }
@@ -476,7 +554,7 @@ function measurePoints(spec) {
  *   that starts in the air: height of its ground point, vertical speed, nose-up and roll angles) }];
  *   they collide with each other.
  * offset: see buildOffset; pole: { x, z }; world: see buildWorld (the Race game's street furniture
- *   and buildings, CPU only); sled: true puts the cars on a low-friction carrier
+ *   and buildings); sled: true puts the cars on a low-friction carrier
  *   (they slide sideways into the pole); measure: true records intrusion at fixed points;
  *   duration: seconds after first contact; structure: { footwell } for a single vehicle (see
  *   buildCar).
@@ -526,10 +604,17 @@ function createImpactSim(cfg) {
     }
   }
   const barrierKind = cfg.barrier || 'rigid';
+  if (cfg.world) for (const U of units) {   // no part of a car starts in the ground (tilted, or on a hill)
+    let deep = 0;
+    for (let a = U.off; a < U.off + U.n; a++) if (!ghost[a]) deep = Math.max(deep, (cfg.world.ground ? groundHeight(cfg.world.ground, X[3 * a], X[3 * a + 2]) : 0) + (wheelNode[a] ? U.spec.wheelRadius : clear[a]) + 0.001 - X[3 * a + 1]);
+    if (deep > 0.001 + 1e-9) for (let a = U.off; a < U.off + U.n; a++) { X[3 * a + 1] += deep; y0[a] += deep; }
+  }
   const rigid = barrierKind === 'rigid', wallMode = barrierKind === 'brick';
   const offset = barrierKind === 'offset' ? buildOffset(cfg.offset) : null, hc = offset ? offset.hc : null;
   const pole = barrierKind === 'pole' ? { x: cfg.pole.x, z: cfg.pole.z, r: POLE_RADIUS, height: 3 } : null;
   const world = barrierKind === 'world' ? buildWorld(cfg.world) : null;
+  const ground = (world && cfg.world && cfg.world.ground) || null, GN = [0, 0, 0, 0];   // uneven ground (groundUnder)
+  const steep = ground ? steepest(ground) : 1;
   const staticObs = !!(offset || pole || world);
   let backOff = 0;
   if (rigid || wallMode) {
@@ -540,18 +625,18 @@ function createImpactSim(cfg) {
     if (maxFront > -0.002) for (let a = 0; a < n; a++) X[3 * a] -= maxFront + 0.002;
   } else if (world) {
     // world obstacles: move each vehicle out along the normal at its deepest node (normally nothing
-    // to do: the game hands over its cars just before they touch)
+    // to do: the game hands over its cars just before they touch); up, off a roof
     const G3 = [0, 0, 0];
     for (const U of units) {
       for (let it = 0; it < 20; it++) {
-        let worst = 0, nx = 0, nz = 0;
+        let worst = 0, nx = 0, ny = 0, nz = 0;
         for (let a = U.off; a < U.off + U.n; a++) {
           if (ghost[a]) continue;
-          const d = U.spec.nodeRadius + 0.002 - worldSDF(X[3 * a], X[3 * a + 1], X[3 * a + 2], G3, world.shapes);
-          if (d > worst) { worst = d; nx = G3[0]; nz = G3[2]; }
+          const d = U.spec.nodeRadius + 0.002 - obstacleSDF(X[3 * a], X[3 * a + 1], X[3 * a + 2], G3, true);
+          if (d > worst) { worst = d; nx = G3[0]; ny = G3[1]; nz = G3[2]; }
         }
         if (worst <= 0) break;
-        for (let a = U.off; a < U.off + U.n; a++) { X[3 * a] += nx * (worst + 0.001); X[3 * a + 2] += nz * (worst + 0.001); }
+        for (let a = U.off; a < U.off + U.n; a++) { X[3 * a] += nx * (worst + 0.001); X[3 * a + 2] += nz * (worst + 0.001); if (ny) { X[3 * a + 1] += ny * (worst + 0.001); y0[a] += ny * (worst + 0.001); } }
         backOff += worst + 0.001;
       }
     }
@@ -601,6 +686,55 @@ function createImpactSim(cfg) {
   { const fill = incStart.slice(0, n); for (let c = 0; c < nc; c++) { incList[fill[ca[c]]++] = c; incList[fill[cb[c]]++] = c; } }
   const XS = new Float64Array(3 * n), stamp = new Int32Array(nc);
   let stampId = 0;
+
+  // The order the springs are solved in. As built, nearly every spring shares a node with the one
+  // before it, so the processor has to wait for each square root and division in turn. Here they go in
+  // levels: a spring comes right after the last spring before it that shares a node, so those next to
+  // each other don't touch and the processor works on several at once (twice as fast). Any two springs that
+  // share a node keep their order, so every position comes out the same to the bit.
+  // SK, per spring: rest length, damping weight, denominator of the correction, yield stretch, and the
+  // inverse masses of its ends (all but the first fixed for a step size and a set of masses).
+  let springDt = 0, sOrder = null, sA = null, sB = null, SK = null;
+  const flowed = new Int32Array((nc >> 5) + 1), flowW = new Float64Array(nc);
+  function orderSprings() {
+    const last = new Int32Array(n), level = new Int32Array(nc);
+    let top = 0;
+    for (let c = 0; c < nc; c++) { const l = Math.max(last[ca[c]], last[cb[c]]); level[c] = l; last[ca[c]] = last[cb[c]] = l + 1; if (l > top) top = l; }
+    const at = new Int32Array(top + 2);
+    for (let c = 0; c < nc; c++) at[level[c] + 1]++;
+    for (let l = 0; l <= top; l++) at[l + 1] += at[l];
+    sOrder = new Int32Array(nc);
+    for (let c = 0; c < nc; c++) sOrder[at[level[c]]++] = c;
+    sA = Int32Array.from(sOrder, c => 3 * ca[c]); sB = Int32Array.from(sOrder, c => 3 * cb[c]); SK = new Float64Array(6 * nc);
+  }
+  function weighSprings(dt) {
+    if (!sOrder) orderSprings();
+    springDt = dt;
+    for (let j = 0, k = 0; j < nc; j++, k += 6) {
+      const c = sOrder[j], wa = W[ca[c]], wb = W[cb[c]], gamma = damp[c] * comp[c] / dt;
+      SK[k] = rest[c]; SK[k + 1] = gamma; SK[k + 2] = (1 + gamma) * (wa + wb) + comp[c] / (dt * dt); SK[k + 3] = cey[c] * c0[c]; SK[k + 4] = wa; SK[k + 5] = wb;
+    }
+  }
+  // plastic yield of the spring in place j, stretched by el: its rest length moves by what is beyond the yield stretch
+  function flow(j, el) {
+    const c = sOrder[j], lim = SK[6 * j + 3];
+    let nr = rest[c] + (el > 0 ? el - lim : el + lim);
+    const lo = MIN_RATIO * c0[c], hi = MAX_RATIO * c0[c];
+    if (nr < lo) nr = lo; else if (nr > hi) nr = hi;
+    const dr = Math.abs(nr - rest[c]);
+    flowed[c >> 5] |= 1 << (c & 31); flowW[c] = ck[c] * (Math.abs(el) - 0.5 * dr) * dr;   // the stretch energy the flow takes out of the spring
+    plastic[c] += dr / c0[c];
+    rest[c] = SK[6 * j] = nr;
+  }
+  // ... and its work, added up in the springs' own order (so that the sum is the same to the bit)
+  function bookFlow() {
+    for (let q = 0; q < flowed.length; q++) for (let m = flowed[q]; m; m &= m - 1) {
+      const c = 32 * q + 31 - Math.clz32(m & -m), dW = flowW[c];
+      Wp += dW;
+      if (multi) units[unitOfC[c]].Wp += dW;
+    }
+    flowed.fill(0);
+  }
   // groups of each vehicle in the joined node numbering
   for (const U of units) {
     U.groups = {};
@@ -611,9 +745,9 @@ function createImpactSim(cfg) {
   // the outward normal in G3. The barrier's honeycomb face is handled separately (honeycombContact).
   // World obstacles: the shapes near the vehicles this step, or all of them (all = true).
   function obstacleSDF(x, y, z, G3, all) {
-    if (world) return worldSDF(x, y, z, G3, all ? world.shapes : world.active);
+    if (world) return worldSDF(x, ground ? y - groundHeight(ground, x, z) : y, z, G3, all ? world.shapes : world.active);   // (heights are above the ground)
     if (pole) {
-      const dx = x - pole.x, dz = z - pole.z, d = Math.hypot(dx, dz) || 1e-9;
+      const dx = x - pole.x, dz = z - pole.z, d = hypot2(dx, dz) || 1e-9;
       G3[0] = dx / d; G3[1] = 0; G3[2] = dz / d;
       return y > pole.height ? Infinity : d - pole.r;
     }
@@ -622,7 +756,7 @@ function createImpactSim(cfg) {
     // (w > 0 beside the block, w < 0 behind the edge); the edge is rounded with radius rho
     const s = -offset.side, w = s * (z - offset.zEdge), rho = offset.edgeRadius;
     let d, nx, nw;
-    if (x < rho && w > -rho) { const ex = x - rho, ew = w + rho, l = Math.hypot(ex, ew) || 1e-9; d = l - rho; nx = ex / l; nw = ew / l; }   // round edge
+    if (x < rho && w > -rho) { const ex = x - rho, ew = w + rho, l = hypot2(ex, ew) || 1e-9; d = l - rho; nx = ex / l; nw = ew / l; }   // round edge
     else if (w > -rho) { d = w; nx = 0; nw = 1; }       // beside the block
     else if (x < rho || x < -w) { d = -x; nx = -1; nw = 0; }   // in front (or inside, nearer the face)
     else { d = w; nx = 0; nw = 1; }                     // inside, nearer the side
@@ -664,7 +798,7 @@ function createImpactSim(cfg) {
         const set = new Set(nodes), anchors = [];
         for (let c = U.c0; c < U.c0 + U.nc; c++) if (set.has(ca[c]) && set.has(cb[c])) anchors.push(c);
         if (anchors.length < 4) for (let c = U.c0; c < U.c0 + U.nc; c++) if (set.has(ca[c]) !== set.has(cb[c])) anchors.push(c);
-        parts.push({ name: p.name, unit: u, U, mass: rule[1], limit: rule[2] * udmg * ((sp.partLimit || {})[rule[0]] || 1), breakaway: p.name.startsWith('BREAKAWAY'), emb,
+        parts.push({ name: p.name, unit: u, U, samples: p.samples, mass: rule[1], limit: rule[2] * udmg * ((sp.partLimit || {})[rule[0]] || 1), breakaway: p.name.startsWith('BREAKAWAY'), emb,
           nodes: Int32Array.from(nodes), share: Float64Array.from(wts.map(w => w / wt)), anchors: Int32Array.from(anchors), body: -1, t: -1 });
       }
     }
@@ -737,10 +871,14 @@ function createImpactSim(cfg) {
     out[1] = y + qw * ty + (qz * tx - qx * tz);
     out[2] = z + qw * tz + (qx * ty - qy * tx);
   }
+  // (rotInv and rot are written out here and in applyCorr, which are called the most: the results stay in
+  // registers instead of going through S1 and S2)
   function genInvMass(b, rx, ry, rz, nx, ny, nz) {
-    rotInv(b, ry * nz - rz * ny, rz * nx - rx * nz, rx * ny - ry * nx, S1);
-    const i3 = 3 * b;
-    return binvM[b] + binvI[i3] * S1[0] * S1[0] + binvI[i3 + 1] * S1[1] * S1[1] + binvI[i3 + 2] * S1[2] * S1[2];
+    const i3 = 3 * b, o = 4 * b, qx = -bq[o], qy = -bq[o + 1], qz = -bq[o + 2], qw = bq[o + 3];
+    const x = ry * nz - rz * ny, y = rz * nx - rx * nz, z = rx * ny - ry * nx;
+    const tx = 2 * (qy * z - qz * y), ty = 2 * (qz * x - qx * z), tz = 2 * (qx * y - qy * x);
+    const lx = x + qw * tx + (qy * tz - qz * ty), ly = y + qw * ty + (qz * tx - qx * tz), lz = z + qw * tz + (qx * ty - qy * tx);
+    return binvM[b] + binvI[i3] * lx * lx + binvI[i3 + 1] * ly * ly + binvI[i3 + 2] * lz * lz;
   }
   function quatAddOmega(b, wx, wy, wz, s) {
     const o = 4 * b;
@@ -753,11 +891,14 @@ function createImpactSim(cfg) {
   }
   // Positional impulse p applied at world offset r from the brick centre (Müller et al. 2020).
   function applyCorr(b, rx, ry, rz, px, py, pz) {
-    const i3 = 3 * b, im = binvM[b];
+    const i3 = 3 * b, im = binvM[b], o = 4 * b, qx = bq[o], qy = bq[o + 1], qz = bq[o + 2], qw = bq[o + 3];
     bc[i3] += px * im; bc[i3 + 1] += py * im; bc[i3 + 2] += pz * im;
-    rotInv(b, ry * pz - rz * py, rz * px - rx * pz, rx * py - ry * px, S1);
-    rot(b, S1[0] * binvI[i3], S1[1] * binvI[i3 + 1], S1[2] * binvI[i3 + 2], S2);
-    quatAddOmega(b, S2[0], S2[1], S2[2], 0.5);
+    // the moment into the brick's frame, times 1 / inertia, and back
+    const x = ry * pz - rz * py, y = rz * px - rx * pz, z = rx * py - ry * px;
+    const tx = 2 * (-qy * z + qz * y), ty = 2 * (-qz * x + qx * z), tz = 2 * (-qx * y + qy * x);
+    const lx = (x + qw * tx + (-qy * tz + qz * ty)) * binvI[i3], ly = (y + qw * ty + (-qz * tx + qx * tz)) * binvI[i3 + 1], lz = (z + qw * tz + (-qx * ty + qy * tx)) * binvI[i3 + 2];
+    const ux = 2 * (qy * lz - qz * ly), uy = 2 * (qz * lx - qx * lz), uz = 2 * (qx * ly - qy * lx);
+    quatAddOmega(b, lx + qw * ux + (qy * uz - qz * uy), ly + qw * uy + (qz * ux - qx * uz), lz + qw * uz + (qx * uy - qy * ux), 0.5);
   }
   // Rotation over this step as a vector (rad), from q * conj(qPrev). Bricks use the small-angle
   // form; debris bodies (wheels spin at over 100 rad/s) use the exact angle, or their spin would
@@ -771,12 +912,12 @@ function createImpactSim(cfg) {
     const z = aw * bz + ax * by - ay * bx + az * bwq;
     const w = aw * bwq - ax * bx - ay * by - az * bz;
     let s = w >= 0 ? 2 : -2;
-    if (b >= nb) { const vn = Math.hypot(x, y, z); if (vn > 1e-12) s = (w >= 0 ? 2 : -2) * Math.atan2(vn, Math.abs(w)) / vn; }
+    if (b >= nb) { const vn = hypot3(x, y, z); if (vn > 1e-12) s = (w >= 0 ? 2 : -2) * Math.atan2(vn, Math.abs(w)) / vn; }
     out[0] = s * x; out[1] = s * y; out[2] = s * z;
   }
   // Exact rotation by angular velocity w over dt (q <- exp(w dt / 2) q), for debris bodies.
   function quatExp(b, wx, wy, wz, dt) {
-    const wn = Math.hypot(wx, wy, wz), th = wn * dt;
+    const wn = hypot3(wx, wy, wz), th = wn * dt;
     if (th < 1e-12) return;
     const o = 4 * b, sn = Math.sin(0.5 * th) / wn, c = Math.cos(0.5 * th);
     const dx = wx * sn, dy = wy * sn, dz = wz * sn;
@@ -810,7 +951,7 @@ function createImpactSim(cfg) {
   const HCELL = 0.5, HSIZE = 4096;
   const hHead = new Int32Array(HSIZE), hNext = new Int32Array(Math.max(1, nb));
   const bbMin = [0, 0, 0], bbMax = [0, 0, 0];
-  const hkey = (ix, iy, iz) => ((ix * 73856093) ^ (iy * 19349663) ^ (iz * 83492791)) & (HSIZE - 1);
+  const hkey = (ix, iy, iz) => (Math.imul(ix, 73856093) ^ Math.imul(iy, 19349663) ^ Math.imul(iz, 83492791)) & (HSIZE - 1);
   function buildHash() {
     hHead.fill(-1);
     bbMin[0] = bbMin[1] = bbMin[2] = Infinity; bbMax[0] = bbMax[1] = bbMax[2] = -Infinity;
@@ -827,6 +968,7 @@ function createImpactSim(cfg) {
   // kinds up to KIND_NODE_SURF involve only lattice nodes; from KIND_NODE_BRICK on, a rigid body
   const KIND_GROUND = 1, KIND_BARRIER = 2, KIND_NODE_NODE = 3, KIND_NODE_SURF = 4;
   const KIND_NODE_BRICK = 5, KIND_BRICK_GROUND = 6, KIND_BRICK_BRICK = 7, KIND_BODY_BARRIER = 8, KIND_BODY_SURF = 9;
+  const KIND_BODY_HULL = 10;   // a loose part against a car's body: j is an index into hullC
   const CMAX = 16384;
   const cKind = new Uint8Array(CMAX), cI = new Int32Array(CMAX), cJ = new Int32Array(CMAX);
   const cN = new Float64Array(3 * CMAX), cR1 = new Float64Array(3 * CMAX), cR2 = new Float64Array(3 * CMAX), cLam = new Float64Array(CMAX);
@@ -845,11 +987,12 @@ function createImpactSim(cfg) {
       pointVel(j, r1x, r1y, r1z, S8);
       return (V[3 * i] - S8[0]) * nx + (V[3 * i + 1] - S8[1]) * ny + (V[3 * i + 2] - S8[2]) * nz;
     }
-    if (kind === KIND_BRICK_GROUND) { pointVel(i, r1x, r1y, r1z, S8); return S8[1]; }
+    if (kind === KIND_BRICK_GROUND) { pointVel(i, r1x, r1y, r1z, S8); return ground ? S8[0] * nx + S8[1] * ny + S8[2] * nz : S8[1]; }
     if (kind === KIND_BODY_BARRIER) { pointVel(i, r1x, r1y, r1z, S8); return -S8[0]; }
     if (kind === KIND_BODY_SURF) { pointVel(i, r1x, r1y, r1z, S8); return S8[0] * nx + S8[1] * ny + S8[2] * nz; }
     pointVel(i, r1x, r1y, r1z, S8); const a0 = S8[0], a1 = S8[1], a2 = S8[2];
-    pointVel(j, r2x, r2y, r2z, S8);
+    if (kind === KIND_BODY_HULL) hullMean(hullC[j], V, null, S8);
+    else pointVel(j, r2x, r2y, r2z, S8);
     return (a0 - S8[0]) * nx + (a1 - S8[1]) * ny + (a2 - S8[2]) * nz;
   }
   function addContact(kind, i, j, nx, ny, nz, lam, r1x, r1y, r1z, r2x, r2y, r2z) {
@@ -906,10 +1049,10 @@ function createImpactSim(cfg) {
     meanPos(groups.cabFront, mF); meanPos(groups.cabRear, mR);
     meanPos(groups.cabTop, mT); meanPos(groups.cabBot, mB);
     let fx = mF[0] - mR[0], fy = mF[1] - mR[1], fz = mF[2] - mR[2];
-    let inv = 1 / Math.hypot(fx, fy, fz); fx *= inv; fy *= inv; fz *= inv;
+    let inv = 1 / hypot3(fx, fy, fz); fx *= inv; fy *= inv; fz *= inv;
     let ux = mT[0] - mB[0], uy = mT[1] - mB[1], uz = mT[2] - mB[2];
     const d = ux * fx + uy * fy + uz * fz; ux -= d * fx; uy -= d * fy; uz -= d * fz;
-    inv = 1 / Math.hypot(ux, uy, uz); ux *= inv; uy *= inv; uz *= inv;
+    inv = 1 / hypot3(ux, uy, uz); ux *= inv; uy *= inv; uz *= inv;
     frame.f[0] = fx; frame.f[1] = fy; frame.f[2] = fz;
     frame.u[0] = ux; frame.u[1] = uy; frame.u[2] = uz;
     frame.l[0] = fy * uz - fz * uy; frame.l[1] = fz * ux - fx * uz; frame.l[2] = fx * uy - fy * ux;
@@ -928,8 +1071,8 @@ function createImpactSim(cfg) {
         if (stamp[c] === stampId) continue;
         stamp[c] = stampId;
         const i3 = 3 * ca[c], j3 = 3 * cb[c];
-        const ln = Math.hypot(X[j3] - X[i3], X[j3 + 1] - X[i3 + 1], X[j3 + 2] - X[i3 + 2]) - rest[c];
-        const lo = Math.hypot(XS[j3] - XS[i3], XS[j3 + 1] - XS[i3 + 1], XS[j3 + 2] - XS[i3 + 2]) - rest[c];
+        const ln = hypot3(X[j3] - X[i3], X[j3 + 1] - X[i3 + 1], X[j3 + 2] - X[i3 + 2]) - rest[c];
+        const lo = hypot3(XS[j3] - XS[i3], XS[j3 + 1] - XS[i3 + 1], XS[j3 + 2] - XS[i3 + 2]) - rest[c];
         dE += 0.5 * ck[c] * (ln * ln - lo * lo);
       }
     }
@@ -979,19 +1122,21 @@ function createImpactSim(cfg) {
   }
 
   // ---------------------------------------------------------------- one substep
-  function substep(dt) {
-    const dt2 = dt * dt;
-    nC = 0; barrierForce = 0;
+  // loose: the GPU solver has done the lattice's part of this step (see looseSteps); here only the
+  // parts and wheels that came off move, and what else happens to the lattice is damageChecks.
+  function substep(dt, loose) {
+    const dt2 = dt * dt, n1 = loose ? 0 : n, b0 = loose ? nb : 0;
+    nC = 0; barrierForce = 0; hullC.length = 0;
     if (multi) for (const U of units) U.force = 0;
     if (hc) hcStamp++;
 
     // 1. predict
-    for (let a = 0, a3 = 0; a < n; a++, a3 += 3) {
+    for (let a = 0, a3 = 0; a < n1; a++, a3 += 3) {
       P[a3] = X[a3]; P[a3 + 1] = X[a3 + 1]; P[a3 + 2] = X[a3 + 2];
       V[a3 + 1] -= G * dt;
       X[a3] += V[a3] * dt; X[a3 + 1] += V[a3 + 1] * dt; X[a3 + 2] += V[a3 + 2] * dt;
     }
-    for (let b = 0; b < NB; b++) {
+    for (let b = b0; b < NB; b++) {
       if (bstate[b] !== AWAKE) continue;
       const i3 = 3 * b, o = 4 * b;
       bcp[i3] = bc[i3]; bcp[i3 + 1] = bc[i3 + 1]; bcp[i3 + 2] = bc[i3 + 2];
@@ -1013,34 +1158,13 @@ function createImpactSim(cfg) {
 
     // 2. vehicle structure: XPBD distance constraints with damping (Macklin et al. 2016) and
     //    plastic yield
-    for (let c = 0; c < nc; c++) {
-      const a = ca[c], b = cb[c], a3 = 3 * a, b3 = 3 * b;
-      const dx = X[b3] - X[a3], dy = X[b3 + 1] - X[a3 + 1], dz = X[b3 + 2] - X[a3 + 2];
-      const len = Math.sqrt(dx * dx + dy * dy + dz * dz);
-      if (len < 1e-9) continue;
-      const wa = W[a], wb = W[b], wsum = wa + wb;
-      // relative displacement this step along the constraint, and the damping weight gamma
-      const vp = (dx * (X[b3] - P[b3] - X[a3] + P[a3]) + dy * (X[b3 + 1] - P[b3 + 1] - X[a3 + 1] + P[a3 + 1]) + dz * (X[b3 + 2] - P[b3 + 2] - X[a3 + 2] + P[a3 + 2])) / len;
-      const gamma = damp[c] * comp[c] / dt;
-      const dl = -(len - rest[c] + gamma * vp) / ((1 + gamma) * wsum + comp[c] / dt2);
-      const s = dl / len;
-      X[a3] -= wa * s * dx; X[a3 + 1] -= wa * s * dy; X[a3 + 2] -= wa * s * dz;
-      X[b3] += wb * s * dx; X[b3 + 1] += wb * s * dy; X[b3 + 2] += wb * s * dz;
-      const el = len + wsum * dl - rest[c], lim = cey[c] * c0[c];
-      if (el > lim || el < -lim) {
-        let nr = rest[c] + (el > 0 ? el - lim : el + lim);
-        const lo = MIN_RATIO * c0[c], hi = MAX_RATIO * c0[c];
-        if (nr < lo) nr = lo; else if (nr > hi) nr = hi;
-        const dW = ck[c] * lim * Math.abs(nr - rest[c]);   // yield force x plastic flow
-        Wp += dW;
-        if (multi) units[unitOfC[c]].Wp += dW;
-        plastic[c] += Math.abs(nr - rest[c]) / c0[c];
-        rest[c] = nr;
-      }
+    if (!loose) {
+      if (dt !== springDt) weighSprings(dt);
+      if (solveSprings(X, P, sA, sB, SK, nc, flow)) bookFlow();
     }
 
     // 3. mortar bonds (only those touching an awake brick can change)
-    if (wall) {
+    if (wall && !loose) {
       bondStamp++;
       let na = 0;
       for (let b = 0; b < nb; b++) {
@@ -1075,7 +1199,7 @@ function createImpactSim(cfg) {
         rot(a, bondN[k3], bondN[k3 + 1], bondN[k3 + 2], S5);
         const fn = -f * (nx * S5[0] + ny * S5[1] + nz * S5[2]);     // > 0: tension
         const fs = Math.sqrt(Math.max(0, f * f - fn * fn));
-        const ratio = fn > 0 ? Math.hypot(fn, fs) / bondS[k] : fs / (bondS[k] - BOND_FRICTION * fn);
+        const ratio = fn > 0 ? hypot2(fn, fs) / bondS[k] : fs / (bondS[k] - BOND_FRICTION * fn);
         if (ratio > 1) {
           // the bond lets go: no correction this step, its stored energy is released
           bondBroken[k] = 1; anyBreak = true;
@@ -1099,11 +1223,19 @@ function createImpactSim(cfg) {
     if (wall) buildHash();
     if (world) nearWorld();
     const r = spec.nodeRadius, QR = r + 0.27;
-    for (let a = 0; a < n; a++) {
+    for (let a = 0; a < n1; a++) {
       if (ghost[a]) continue;
       const a3 = 3 * a;
       const floor = wheelNode[a] ? wheelFloor[a] : clear[a];
-      if (X[a3 + 1] < floor) {
+      if (ground && X[a3 + 1] > hillTop + floor * steep) { /* well above it */ }
+      else if (ground && groundUnder(ground, X[a3], X[a3 + 2], GN)) {
+        const nx = GN[1], ny = GN[2], nz = GN[3];
+        const d = Math.min(floor - (X[a3 + 1] - GN[0]) * ny, MAX_SEPARATION * dt - (X[a3] - P[a3]) * nx - (X[a3 + 1] - P[a3 + 1]) * ny - (X[a3 + 2] - P[a3 + 2]) * nz);
+        if (d > 0) {
+          X[a3] += d * GN[1]; X[a3 + 1] += d * GN[2]; X[a3 + 2] += d * GN[3];
+          addContact(KIND_GROUND, a, -1, GN[1], GN[2], GN[3], d);
+        }
+      } else if (X[a3 + 1] < floor) {
         const d = floor - X[a3 + 1];
         X[a3 + 1] = floor;
         addContact(KIND_GROUND, a, -1, 0, 1, 0, d);
@@ -1126,8 +1258,8 @@ function createImpactSim(cfg) {
       const ix0 = Math.floor((X[a3] - QR) / HCELL), ix1 = Math.floor((X[a3] + QR) / HCELL);
       const iy0 = Math.floor((X[a3 + 1] - QR) / HCELL), iy1 = Math.floor((X[a3 + 1] + QR) / HCELL);
       const iz0 = Math.floor((X[a3 + 2] - QR) / HCELL), iz1 = Math.floor((X[a3 + 2] + QR) / HCELL);
-      for (let ix = ix0; ix <= ix1; ix++) for (let iy = iy0; iy <= iy1; iy++) for (let iz = iz0; iz <= iz1; iz++) {
-        for (let b = hHead[hkey(ix, iy, iz)]; b >= 0; b = hNext[b]) {
+      for (let ix = ix0; ix <= ix1; ix++) for (let iy = iy0; iy <= iy1; iy++) for (let iz = iz0, row = hkey(ix, iy, 0); iz <= iz1; iz++) {
+        for (let b = hHead[(row ^ Math.imul(iz, 83492791)) & (HSIZE - 1)]; b >= 0; b = hNext[b]) {
           const b3 = 3 * b;
           const ddx = X[a3] - bc[b3], ddy = X[a3 + 1] - bc[b3 + 1], ddz = X[a3 + 2] - bc[b3 + 2];
           if (ddx * ddx + ddy * ddy + ddz * ddz > (r + 0.26) * (r + 0.26)) continue;
@@ -1167,8 +1299,8 @@ function createImpactSim(cfg) {
         }
       }
     }
-    if (multi) carCarContacts(dt, dt2);
-    if (wall) brickContacts(dt, dt2);
+    if (multi && !loose) carCarContacts(dt, dt2);
+    if (wall && !loose) brickContacts(dt, dt2);
     if (nd) debrisContacts(dt, dt2);
 
     // 5. friction: energy lost = kinetic energy removed, minus what went into springs and height
@@ -1182,9 +1314,10 @@ function createImpactSim(cfg) {
 
     // 6. velocities
     const idt = 1 / dt;
-    for (let i = 0; i < 3 * n; i++) V[i] = (X[i] - P[i]) * idt;
+    for (let i = 0; i < 3 * n1; i++) V[i] = (X[i] - P[i]) * idt;
+    if (loose) for (let i = 0; i < 3 * n; i++) if (react.d[i]) { const v = react.d[i] * idt; V[i] += v; react.v[i] += v; react.d[i] = 0; }
     if (NB) {
-      for (let b = 0; b < NB; b++) {
+      for (let b = b0; b < NB; b++) {
         if (bstate[b] !== AWAKE) continue;
         const i3 = 3 * b;
         bv[i3] = (bc[i3] - bcp[i3]) * idt; bv[i3 + 1] = (bc[i3 + 1] - bcp[i3 + 1]) * idt; bv[i3 + 2] = (bc[i3 + 2] - bcp[i3 + 2]) * idt;
@@ -1193,7 +1326,7 @@ function createImpactSim(cfg) {
       }
       contactVelocityPass();
       if (anyBreak) { updateSupport(); anyBreak = false; }
-      for (let b = 0; b < NB; b++) {
+      for (let b = b0; b < NB; b++) {
         if (bstate[b] !== AWAKE) continue;
         const i3 = 3 * b;
         const v2 = bv[i3] * bv[i3] + bv[i3 + 1] * bv[i3 + 1] + bv[i3 + 2] * bv[i3 + 2];
@@ -1225,12 +1358,22 @@ function createImpactSim(cfg) {
     const m = 2.5;   // node radius, a step's travel and a part's reach from its centre
     world.active.length = 0;
     for (const s of world.shapes) if (s.x1 > x0 - m && s.x0 < x1 + m && s.z1 > z0 - m && s.z0 < z1 + m) world.active.push(s);
+    world.active.forEach((s, i) => { reach[4 * i] = s.x0 - RM1; reach[4 * i + 1] = s.x1 + RM1; reach[4 * i + 2] = s.z0 - RM1; reach[4 * i + 3] = s.z1 + RM1; });
+    if (ground) hillTop = highest(ground, x0 - 0.01, x1 + 0.01, z0 - 0.01, z1 + 0.01);
+  }
+  // (x, z) is further than a node's radius from every obstacle near the cars: no contact with one there
+  const RM1 = spec.nodeRadius + 0.001, reach = new Float64Array(world ? 4 * world.shapes.length : 0);
+  let hillTop = 0;
+  function clearOf(x, z) {
+    for (let i = 0, e = 4 * world.active.length; i < e; i += 4) if (x > reach[i] && x < reach[i + 1] && z > reach[i + 2] && z < reach[i + 3]) return false;
+    return true;
   }
 
   // A lattice node against the offset barrier (and its honeycomb face) or the pole.
   const G3 = [0, 0, 0];
   function staticContact(a, a3, r, dt, dt2) {
     if (hc) honeycombContact(a, a3, r, dt, dt2);
+    if (world && clearOf(X[a3], X[a3 + 2])) return;
     const d = obstacleSDF(X[a3], X[a3 + 1], X[a3 + 2], G3);
     if (d >= r) return;
     // cancel this step's approach fully, but never push the node out faster than MAX_SEPARATION
@@ -1305,33 +1448,33 @@ function createImpactSim(cfg) {
   // Vehicle against vehicle: node spheres of different vehicles, found through a hash of the nodes
   // inside the overlap of their bounding boxes (empty until they meet).
   const NHASH = 8192, nHead = new Int32Array(NHASH), nNext = new Int32Array(multi ? n : 1), ubox = new Float64Array(6 * NU);
-  const nkey = (ix, iy, iz) => ((ix * 73856093) ^ (iy * 19349663) ^ (iz * 83492791)) & (NHASH - 1);
+  const nkey = (ix, iy, iz) => (Math.imul(ix, 73856093) ^ Math.imul(iy, 19349663) ^ Math.imul(iz, 83492791)) & (NHASH - 1);
   function carCarContacts(dt, dt2) {
     const D = 2 * spec.nodeRadius, D2 = D * D;
-    for (let u = 0; u < NU; u++) for (let d = 0; d < 3; d++) { ubox[6 * u + d] = Infinity; ubox[6 * u + 3 + d] = -Infinity; }
-    for (let a = 0; a < n; a++) {
-      if (ghost[a]) continue;
-      const o = 6 * unitOf[a];
-      for (let d = 0; d < 3; d++) { const v = X[3 * a + d]; if (v < ubox[o + d]) ubox[o + d] = v; if (v > ubox[o + 3 + d]) ubox[o + 3 + d] = v; }
+    for (let u = 0; u < NU; u++) {
+      let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+      for (let a = units[u].off, e = a + units[u].n; a < e; a++) {
+        if (ghost[a]) continue;
+        const x = X[3 * a], y = X[3 * a + 1], z = X[3 * a + 2];
+        if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; if (z < z0) z0 = z; if (z > z1) z1 = z;
+      }
+      const o = 6 * u;
+      ubox[o] = x0; ubox[o + 1] = y0; ubox[o + 2] = z0; ubox[o + 3] = x1; ubox[o + 4] = y1; ubox[o + 5] = z1;
     }
     for (let u = 0; u < NU; u++) for (let v = u + 1; v < NU; v++) {
-      const lo = [0, 0, 0], hi = [0, 0, 0];
-      let empty = false;
-      for (let d = 0; d < 3; d++) {
-        lo[d] = Math.max(ubox[6 * u + d], ubox[6 * v + d]) - D; hi[d] = Math.min(ubox[6 * u + 3 + d], ubox[6 * v + 3 + d]) + D;
-        if (lo[d] > hi[d]) empty = true;
-      }
-      if (empty) continue;
-      const inside = (a) => X[3 * a] >= lo[0] && X[3 * a] <= hi[0] && X[3 * a + 1] >= lo[1] && X[3 * a + 1] <= hi[1] && X[3 * a + 2] >= lo[2] && X[3 * a + 2] <= hi[2];
+      const p = 6 * u, q = 6 * v;
+      const x0 = Math.max(ubox[p], ubox[q]) - D, y0 = Math.max(ubox[p + 1], ubox[q + 1]) - D, z0 = Math.max(ubox[p + 2], ubox[q + 2]) - D;
+      const x1 = Math.min(ubox[p + 3], ubox[q + 3]) + D, y1 = Math.min(ubox[p + 4], ubox[q + 4]) + D, z1 = Math.min(ubox[p + 5], ubox[q + 5]) + D;
+      if (x0 > x1 || y0 > y1 || z0 > z1) continue;
       nHead.fill(-1);
       const Uv = units[v], Uu = units[u];
       for (let b = Uv.off; b < Uv.off + Uv.n; b++) {
-        if (ghost[b] || !inside(b)) continue;
+        if (ghost[b] || !(X[3 * b] >= x0 && X[3 * b] <= x1 && X[3 * b + 1] >= y0 && X[3 * b + 1] <= y1 && X[3 * b + 2] >= z0 && X[3 * b + 2] <= z1)) continue;
         const key = nkey(Math.floor(X[3 * b] / D), Math.floor(X[3 * b + 1] / D), Math.floor(X[3 * b + 2] / D));
         nNext[b] = nHead[key]; nHead[key] = b;
       }
       for (let a = Uu.off; a < Uu.off + Uu.n; a++) {
-        if (ghost[a] || !inside(a)) continue;
+        if (ghost[a] || !(X[3 * a] >= x0 && X[3 * a] <= x1 && X[3 * a + 1] >= y0 && X[3 * a + 1] <= y1 && X[3 * a + 2] >= z0 && X[3 * a + 2] <= z1)) continue;
         const a3 = 3 * a, cx = Math.floor(X[a3] / D), cy = Math.floor(X[a3 + 1] / D), cz = Math.floor(X[a3 + 2] / D);
         for (let ix = cx - 1; ix <= cx + 1; ix++) for (let iy = cy - 1; iy <= cy + 1; iy++) for (let iz = cz - 1; iz <= cz + 1; iz++) {
           for (let b = nHead[nkey(ix, iy, iz)]; b >= 0; b = nNext[b]) {
@@ -1390,8 +1533,8 @@ function createImpactSim(cfg) {
       const ix0 = Math.floor((cx - QB) / HCELL), ix1 = Math.floor((cx + QB) / HCELL);
       const iy0 = Math.floor((cy - QB) / HCELL), iy1 = Math.floor((cy + QB) / HCELL);
       const iz0 = Math.floor((cz - QB) / HCELL), iz1 = Math.floor((cz + QB) / HCELL);
-      for (let ix = ix0; ix <= ix1; ix++) for (let iy = iy0; iy <= iy1; iy++) for (let iz = iz0; iz <= iz1; iz++) {
-        for (let o = hHead[hkey(ix, iy, iz)]; o >= 0; o = hNext[o]) {
+      for (let ix = ix0; ix <= ix1; ix++) for (let iy = iy0; iy <= iy1; iy++) for (let iz = iz0, row = hkey(ix, iy, 0); iz <= iz1; iz++) {
+        for (let o = hHead[(row ^ Math.imul(iz, 83492791)) & (HSIZE - 1)]; o >= 0; o = hNext[o]) {
           if (o === b || (bstate[o] === AWAKE && o < b)) continue;
           const o3 = 3 * o;
           const cdx = cx - bc[o3], cdy = cy - bc[o3 + 1], cdz = cz - bc[o3 + 2];
@@ -1430,12 +1573,27 @@ function createImpactSim(cfg) {
 
   const muLat = cfg.sled ? MU_SLED : MU_TIRE, rollDir = new Float64Array(2 * NU);
   function frictionPass(dt) {
-    const fh = Math.hypot(frame.f[0], frame.f[2]) || 1;
+    const fh = hypot2(frame.f[0], frame.f[2]) || 1;
     let fx = frame.f[0] / fh, fz = frame.f[2] / fh, lx = -fz, lz = fx;
-    if (multi) units.forEach((U, u) => { const h = Math.hypot(U.frame.f[0], U.frame.f[2]) || 1; rollDir[2 * u] = U.frame.f[0] / h; rollDir[2 * u + 1] = U.frame.f[2] / h; });
+    if (multi) units.forEach((U, u) => { const h = hypot2(U.frame.f[0], U.frame.f[2]) || 1; rollDir[2 * u] = U.frame.f[0] / h; rollDir[2 * u + 1] = U.frame.f[2] / h; });
     for (let k = 0; k < nC; k++) {
       const kind = cKind[k], i = cI[k], k3 = 3 * k, lam = cLam[k];
-      if (kind === KIND_GROUND) {
+      if (kind === KIND_GROUND && cN[k3 + 1] !== 1) {   // a slope: the same along the ground's plane
+        const i3 = 3 * i, nx = cN[k3], ny = cN[k3 + 1], nz = cN[k3 + 2];
+        let tx = X[i3] - P[i3], ty = X[i3 + 1] - P[i3 + 1], tz = X[i3 + 2] - P[i3 + 2];
+        const dn = tx * nx + ty * ny + tz * nz; tx -= dn * nx; ty -= dn * ny; tz -= dn * nz;
+        if (wheelNode[i]) {
+          if (multi) { const u = unitOf[i]; fx = rollDir[2 * u]; fz = rollDir[2 * u + 1]; }
+          const fn = fx * nx + fz * nz, fl = hypot3(fx - fn * nx, fn * ny, fz - fn * nz);
+          const ax = (fx - fn * nx) / fl, ay = -fn * ny / fl, az = (fz - fn * nz) / fl, bx = ny * az - nz * ay, by = nz * ax - nx * az, bz = nx * ay - ny * ax;
+          const tf = tx * ax + ty * ay + tz * az, tl = tx * bx + ty * by + tz * bz, limF = muRoll[i] * lam, limL = muLat * lam;
+          const rf = Math.abs(tf) <= limF ? tf : Math.sign(tf) * limF, rl = Math.abs(tl) <= limL ? tl : Math.sign(tl) * limL;
+          X[i3] -= rf * ax + rl * bx; X[i3 + 1] -= rf * ay + rl * by; X[i3 + 2] -= rf * az + rl * bz;
+        } else {
+          const len = hypot3(tx, ty, tz), lim = MU_BODY * lam, s = len <= lim ? 1 : lim / len;
+          X[i3] -= s * tx; X[i3 + 1] -= s * ty; X[i3 + 2] -= s * tz;
+        }
+      } else if (kind === KIND_GROUND) {
         const i3 = 3 * i, dx = X[i3] - P[i3], dz = X[i3 + 2] - P[i3 + 2];
         if (wheelNode[i]) {
           if (multi) { const u = unitOf[i]; fx = rollDir[2 * u]; fz = rollDir[2 * u + 1]; lx = -fz; lz = fx; }
@@ -1445,13 +1603,13 @@ function createImpactSim(cfg) {
           const rl = Math.abs(tl) <= limL ? tl : Math.sign(tl) * limL;
           X[i3] -= rf * fx + rl * lx; X[i3 + 2] -= rf * fz + rl * lz;
         } else {
-          const len = Math.hypot(dx, dz), lim = MU_BODY * lam;
+          const len = hypot2(dx, dz), lim = MU_BODY * lam;
           const s = len <= lim ? 1 : lim / len;
           X[i3] -= s * dx; X[i3 + 2] -= s * dz;
         }
       } else if (kind === KIND_BARRIER) {
         const i3 = 3 * i, dy = X[i3 + 1] - P[i3 + 1], dz = X[i3 + 2] - P[i3 + 2];
-        const len = Math.hypot(dy, dz), lim = MU_WALL * lam;
+        const len = hypot2(dy, dz), lim = MU_WALL * lam;
         const s = len <= lim ? 1 : lim / len;
         X[i3 + 1] -= s * dy; X[i3 + 2] -= s * dz;
       } else if (kind === KIND_NODE_SURF) {
@@ -1460,14 +1618,14 @@ function createImpactSim(cfg) {
         if (cJ[k] >= 0) { const sh = world.shapes[cJ[k]]; tx -= sh.vx * dt; tz -= sh.vz * dt; }   // sliding relative to a moving box
         if (ny) { const dn = tx * nx + ty * ny + tz * nz; tx -= dn * nx; ty -= dn * ny; tz -= dn * nz; }
         else { const dn = tx * nx + tz * nz; tx -= dn * nx; tz -= dn * nz; }
-        const len = Math.hypot(tx, ty, tz), lim = MU_WALL * lam;
+        const len = hypot3(tx, ty, tz), lim = MU_WALL * lam;
         const s = len <= lim ? 1 : lim / len;
         X[i3] -= s * tx; X[i3 + 1] -= s * ty; X[i3 + 2] -= s * tz;
       } else if (kind === KIND_NODE_NODE) {
         const j = cJ[k], i3 = 3 * i, j3 = 3 * j, nx = cN[k3], ny = cN[k3 + 1], nz = cN[k3 + 2];
         let tx = X[i3] - P[i3] - X[j3] + P[j3], ty = X[i3 + 1] - P[i3 + 1] - X[j3 + 1] + P[j3 + 1], tz = X[i3 + 2] - P[i3 + 2] - X[j3 + 2] + P[j3 + 2];
         const dn = tx * nx + ty * ny + tz * nz; tx -= dn * nx; ty -= dn * ny; tz -= dn * nz;
-        const len = Math.hypot(tx, ty, tz);
+        const len = hypot3(tx, ty, tz);
         if (len < 1e-12) continue;
         tx /= len; ty /= len; tz /= len;
         const wi = W[i], wj = W[j], lt = Math.min(len / (wi + wj), MU_CAR * lam);
@@ -1479,7 +1637,7 @@ function createImpactSim(cfg) {
         pointDisp(b, rx, ry, rz, S3);
         let tx = X[i3] - P[i3] - S3[0], ty = X[i3 + 1] - P[i3 + 1] - S3[1], tz = X[i3 + 2] - P[i3 + 2] - S3[2];
         const dn = tx * nx + ty * ny + tz * nz; tx -= dn * nx; ty -= dn * ny; tz -= dn * nz;
-        const len = Math.hypot(tx, ty, tz);
+        const len = hypot3(tx, ty, tz);
         if (len < 1e-12) continue;
         tx /= len; ty /= len; tz /= len;
         const awake = bstate[b] === AWAKE;
@@ -1491,18 +1649,19 @@ function createImpactSim(cfg) {
       } else if (kind === KIND_BRICK_GROUND) {
         const rx = cR1[k3], ry = cR1[k3 + 1], rz = cR1[k3 + 2];
         pointDisp(i, rx, ry, rz, S3);
-        let tx = S3[0], tz = S3[2];
-        const len = Math.hypot(tx, tz);
+        let tx = S3[0], ty = 0, tz = S3[2];
+        if (cN[k3 + 1] !== 1) { const nx = cN[k3], ny = cN[k3 + 1], nz = cN[k3 + 2], dn = tx * nx + S3[1] * ny + tz * nz; tx -= dn * nx; ty = S3[1] - dn * ny; tz -= dn * nz; }
+        const len = ty ? hypot3(tx, ty, tz) : hypot2(tx, tz);
         if (len < 1e-12) continue;
-        tx /= len; tz /= len;
-        const w = genInvMass(i, rx, ry, rz, tx, 0, tz);
+        tx /= len; ty /= len; tz /= len;
+        const w = genInvMass(i, rx, ry, rz, tx, ty, tz);
         const lt = Math.min(len / w, MU_GROUND * lam);
-        applyCorr(i, rx, ry, rz, -lt * tx, 0, -lt * tz);
+        applyCorr(i, rx, ry, rz, -lt * tx, -lt * ty, -lt * tz);
       } else if (kind === KIND_BODY_BARRIER) {
         const rx = cR1[k3], ry = cR1[k3 + 1], rz = cR1[k3 + 2];
         pointDisp(i, rx, ry, rz, S3);
         let ty = S3[1], tz = S3[2];
-        const len = Math.hypot(ty, tz);
+        const len = hypot2(ty, tz);
         if (len < 1e-12) continue;
         ty /= len; tz /= len;
         const w = genInvMass(i, rx, ry, rz, 0, ty, tz);
@@ -1513,7 +1672,7 @@ function createImpactSim(cfg) {
         pointDisp(i, rx, ry, rz, S3);
         let tx = S3[0], ty = S3[1], tz = S3[2];
         const dn = tx * nx + ty * ny + tz * nz; tx -= dn * nx; ty -= dn * ny; tz -= dn * nz;
-        const len = Math.hypot(tx, ty, tz);
+        const len = hypot3(tx, ty, tz);
         if (len < 1e-12) continue;
         tx /= len; ty /= len; tz /= len;
         const w = genInvMass(i, rx, ry, rz, tx, ty, tz);
@@ -1525,7 +1684,7 @@ function createImpactSim(cfg) {
         pointDisp(i, r1x, r1y, r1z, S3); pointDisp(o, r2x, r2y, r2z, S4);
         let tx = S3[0] - S4[0], ty = S3[1] - S4[1], tz = S3[2] - S4[2];
         const dn = tx * nx + ty * ny + tz * nz; tx -= dn * nx; ty -= dn * ny; tz -= dn * nz;
-        const len = Math.hypot(tx, ty, tz);
+        const len = hypot3(tx, ty, tz);
         if (len < 1e-12) continue;
         tx /= len; ty /= len; tz /= len;
         const oAwake = bstate[o] === AWAKE;
@@ -1533,6 +1692,17 @@ function createImpactSim(cfg) {
         const lt = Math.min(len / w, MU_BRICK * lam);
         applyCorr(i, r1x, r1y, r1z, -lt * tx, -lt * ty, -lt * tz);
         if (oAwake) applyCorr(o, r2x, r2y, r2z, lt * tx, lt * ty, lt * tz);
+      } else if (kind === KIND_BODY_HULL) {
+        const q = hullC[cJ[k]], nx = cN[k3], ny = cN[k3 + 1], nz = cN[k3 + 2], rx = cR1[k3], ry = cR1[k3 + 1], rz = cR1[k3 + 2];
+        pointDisp(i, rx, ry, rz, S3); hullMean(q, X, P, S4);
+        let tx = S3[0] - S4[0], ty = S3[1] - S4[1], tz = S3[2] - S4[2];
+        const dn = tx * nx + ty * ny + tz * nz; tx -= dn * nx; ty -= dn * ny; tz -= dn * nz;
+        const len = hypot3(tx, ty, tz);
+        if (len < 1e-12) continue;
+        tx /= len; ty /= len; tz /= len;
+        const lt = Math.min(len / (genInvMass(i, rx, ry, rz, tx, ty, tz) + q.inv), MU_CAR * lam);
+        applyCorr(i, rx, ry, rz, -lt * tx, -lt * ty, -lt * tz);
+        hullPush(q, X, lt * tx, lt * ty, lt * tz);
       }
     }
   }
@@ -1559,6 +1729,7 @@ function createImpactSim(cfg) {
       let w1, w2 = 0;
       if (kind === KIND_NODE_BRICK) { w1 = W[i]; if (bstate[j] === AWAKE) w2 = genInvMass(j, r1x, r1y, r1z, nx, ny, nz); }
       else if (kind === KIND_BRICK_GROUND || kind === KIND_BODY_BARRIER || kind === KIND_BODY_SURF) w1 = genInvMass(i, r1x, r1y, r1z, nx, ny, nz);
+      else if (kind === KIND_BODY_HULL) { w1 = genInvMass(i, r1x, r1y, r1z, nx, ny, nz); w2 = hullC[j].inv; }
       else { w1 = genInvMass(i, r1x, r1y, r1z, nx, ny, nz); if (bstate[j] === AWAKE) w2 = genInvMass(j, r2x, r2y, r2z, nx, ny, nz); }
       const p = (target - vn) / (w1 + w2);
       if (kind === KIND_NODE_BRICK) {
@@ -1567,7 +1738,8 @@ function createImpactSim(cfg) {
       } else if (kind === KIND_BRICK_GROUND || kind === KIND_BODY_BARRIER || kind === KIND_BODY_SURF) velImpulse(i, r1x, r1y, r1z, p * nx, p * ny, p * nz);
       else {
         velImpulse(i, r1x, r1y, r1z, p * nx, p * ny, p * nz);
-        if (w2) velImpulse(j, r2x, r2y, r2z, -p * nx, -p * ny, -p * nz);
+        if (kind === KIND_BODY_HULL) hullPush(hullC[j], V, -p * nx, -p * ny, -p * nz);
+        else if (w2) velImpulse(j, r2x, r2y, r2z, -p * nx, -p * ny, -p * nz);
       }
     }
   }
@@ -1657,10 +1829,11 @@ function createImpactSim(cfg) {
     const fr = cw.U.frame;
     return cw.restBack - ((hub[0] - fr.o[0]) * fr.f[0] + (hub[1] - fr.o[1]) * fr.f[1] + (hub[2] - fr.o[2]) * fr.f[2]);
   }
-  function damageChecks() {
+  function damageChecks(dt) {
+    if (swinging.length) swing(5 * dt);
     for (const p of parts) {
       if (p.body !== -1) continue;
-      if (meanPlastic(p.anchors) > p.limit || (p.breakaway && sticksIntoObstacle(p))) checked(p.name, () => spawnPart(p));
+      if (meanPlastic(p.anchors) > p.limit || (p.breakaway && sticksIntoObstacle(p))) openPart(p);
     }
     for (const cw of corners) {
       if (cw.body >= 0) continue;
@@ -1685,7 +1858,7 @@ function createImpactSim(cfg) {
     }
   }
   function setNodeMass(a, m) {
-    mass[a] = m; W[a] = 1 / m;
+    mass[a] = m; W[a] = 1 / m; springDt = 0;   // (the springs are weighed again)
     for (let q = incStart[a]; q < incStart[a + 1]; q++) {
       const c = incList[q], ma = mass[ca[c]], mb = mass[cb[c]];
       damp[c] = ZETA * 2 * Math.sqrt(ck[c] * ma * mb / (ma + mb));
@@ -1735,10 +1908,10 @@ function createImpactSim(cfg) {
     const a = totals();
     fn();
     const b = totals();
-    spawnChecks.push({ name, t, dP: Math.hypot(b.p[0] - a.p[0], b.p[1] - a.p[1], b.p[2] - a.p[2]), P: Math.hypot(a.p[0], a.p[1], a.p[2]), dE: b.e - a.e });
+    spawnChecks.push({ name, t, dP: hypot3(b.p[0] - a.p[0], b.p[1] - a.p[1], b.p[2] - a.p[2]), P: hypot3(a.p[0], a.p[1], a.p[2]), dE: b.e - a.e });
   }
-  function spawnPart(p) {
-    const b = p.bi;
+  // what a part takes with it: its share of its nodes' masses with their momentum and energy, and its shape
+  function gather(p) {
     let M = 0;
     const take = new Float64Array(p.nodes.length);
     for (let q = 0; q < p.nodes.length; q++) {
@@ -1746,7 +1919,7 @@ function createImpactSim(cfg) {
       take[q] = Math.max(0, Math.min(p.mass * p.share[q], mass[a] - 0.3 * mass0[a]));
       M += take[q];
     }
-    if (M < 0.2) { p.body = -2; return; }   // nothing left to take: it stays on
+    if (M < 0.2) return null;   // nothing left to take: it stays on
     let cx = 0, cy = 0, cz = 0, Px = 0, Py = 0, Pz = 0, ke = 0, pe = 0;
     for (let q = 0; q < p.nodes.length; q++) {
       const a = p.nodes[q], m = take[q], a3 = 3 * a;
@@ -1776,18 +1949,120 @@ function createImpactSim(cfg) {
       world[3 * q] = S2[0]; world[3 * q + 1] = S2[1]; world[3 * q + 2] = S2[2];
       addI(sw, S2[0] - cx, S2[1] - cy, S2[2] - cz);
     }
-    Wfrac += startBody(b, M, cx, cy, cz, Px, Py, Pz, Lx, Ly, Lz, I6, ke, pe, null);
-    // contact points: the first 12 surface samples (farthest-point order: they span the part)
-    const np = Math.min(12, p.emb.m), pts = new Float64Array(3 * np);
+    return { M, take, c: [cx, cy, cz], P: [Px, Py, Pz], L: [Lx, Ly, Lz], I6, ke, pe, world };
+  }
+  function spawnPart(p) {
+    const b = p.bi, g = gather(p);
+    if (!g) { p.body = -2; return; }
+    Wfrac += startBody(b, g.M, ...g.c, ...g.P, ...g.L, g.I6, g.ke, g.pe, null);
+    listPart(p, g);
+    debris[debris.length - 1].free = t;
+    freePart(p, g);
+  }
+  // a part that has come loose: its contact points, and its entry in the results (t: when it came
+  // loose; free: when it left the car, null while it hangs on its hinges)
+  function listPart(p, g) {
+    const b = p.bi, M = g.M, [cx, cy, cz] = g.c, world = g.world;
+    // contact points: the first 12 surface samples (farthest-point order: they span the part);
+    // against a car's body, which has corners of its own, up to 48
+    const np = Math.min(48, p.emb.m), pts = new Float64Array(3 * np);
     for (let q = 0; q < np; q++) {
       rotInv(b, world[3 * q] - cx, world[3 * q + 1] - cy, world[3 * q + 2] - cz, S3);
       pts[3 * q] = S3[0]; pts[3 * q + 1] = S3[1]; pts[3 * q + 2] = S3[2];
     }
-    bkind[b] = 1; bpts[b] = pts;
-    for (let q = 0; q < p.nodes.length; q++) setNodeMass(p.nodes[q], mass[p.nodes[q]] - take[q]);
-    p.body = b; p.t = t;
-    debris.push({ name: p.name, kind: 'part', unit: p.unit, body: b, t, X: Float32Array.from(X), pos: [bc[3 * b], bc[3 * b + 1], bc[3 * b + 2]], quat: Array.from(bq.subarray(4 * b, 4 * b + 4)) });
-    events.push({ t, type: 'detach', x: cx, y: cy, z: cz, mag: Math.hypot(Px, Py, Pz) / M, mass: M, part: p.name });
+    bkind[b] = 1; bpts[b] = pts.subarray(0, 36);
+    p.pts = pts; p.body = b; p.t = t;
+    debris.push({ name: p.name, kind: 'part', unit: p.unit, body: b, t, free: null, X: Float32Array.from(X), pos: [bc[3 * b], bc[3 * b + 1], bc[3 * b + 2]], quat: Array.from(bq.subarray(4 * b, 4 * b + 4)) });
+    events.push({ t, type: 'detach', x: cx, y: cy, z: cz, mag: Math.hypot(...g.P) / M, mass: M, part: p.name });
+  }
+  // ... and is free of the car: its mass leaves the lattice
+  function freePart(p, g) {
+    startHull(p.bi, p.pts, p.U, p.samples);
+    for (let q = 0; q < p.nodes.length; q++) setNodeMass(p.nodes[q], mass[p.nodes[q]] - g.take[q]);
+  }
+
+  // Hinges. A hood, door or trunk lid that comes loose swings on its hinge line before it breaks away:
+  // a hood's is its rear edge, a door's and a lid's the front one, a tailgate's the bottom. Until then
+  // its mass stays in the lattice and it is a flat panel turning in the cabin's frame, moved by gravity
+  // and by the car's deceleration (which throws doors and lids open and presses a hood shut); it
+  // doesn't push back on the car. As the front crushes, a hood has to go somewhere: its front edge
+  // rides on the crushed front, so it stands up. The hinges break at HINGE.force, or when the panel
+  // hits its stop.
+  const swinging = [];
+  function openPart(p) {
+    const kind = (/_(Hood|Door|Trunk)/.exec(p.name) || [])[1];
+    const g = kind && gather(p);
+    if (!g) { checked(p.name, () => spawnPart(p)); return; }
+    const b = p.bi, U = p.U, F = U.frame, s = p.samples, xs = s.map(q => q[0]);
+    startBody(b, g.M, ...g.c, 0, 0, 0, 0, 0, 0, g.I6, 0, 0, null);
+    bstate[b] = INACTIVE; by0[b] = bc[3 * b + 1];   // (its weight is still the lattice's)
+    listPart(p, g);
+    const gate = kind === 'Trunk' && Math.max(...xs) - Math.min(...xs) < 0.4;
+    const key = gate ? (q => q[1]) : kind === 'Hood' ? (q => q[0]) : (q => -q[0]), k0 = Math.min(...s.map(key)), row = s.filter(q => key(q) < k0 + 0.1);
+    const mean = (a) => [0, 1, 2].map(d => a.reduce((x, q) => x + q[d], 0) / a.length);
+    const h = { p, F, v: F.v.slice(), acc: [0, 0, 0], kind, up: kind !== 'Door', a: 0, w: 0, line: anchor(U, mean(row)), front: null,
+      dir: kind === 'Hood' || gate ? 1 : kind === 'Trunk' ? -1 : Math.sign(mean(s)[2]), stop: HINGE.stop[kind] * Math.PI / 180, c: null, axes: null };
+    const o = where(h.line);
+    h.c = local(F, g.c[0] - o[0], g.c[1] - o[1], g.c[2] - o[2]);
+    h.axes = [[1, 0, 0], [0, 1, 0], [0, 0, 1]].map((e) => { rot(b, e[0], e[1], e[2], S5); return local(F, S5[0], S5[1], S5[2]); });
+    if (kind === 'Hood') {
+      const x1 = Math.max(...xs);
+      h.front = anchor(U, mean(s.filter(q => q[0] > x1 - 0.1)));
+      const f = where(h.front), l = local(F, f[0] - o[0], f[1] - o[1], f[2] - o[2]);
+      h.len = hypot2(l[0], l[1]); h.tilt = Math.atan2(l[1], l[0]);
+    }
+    swinging.push(h);
+  }
+  // a point of the undeformed car, carried by the lattice
+  function anchor(U, r) {
+    const q = { idx: new Int32Array(8), t: new Float64Array(3) };
+    embedPoint(U.car, r[0], r[1], r[2], q.idx, 0, q.t, 0, null);
+    for (let c = 0; c < 8; c++) q.idx[c] += U.off;
+    return q;
+  }
+  const where = (q) => { embeddedPos(X, q.idx, 0, q.t, 0, S2); return [S2[0], S2[1], S2[2]]; };
+  const local = (F, x, y, z) => [x * F.f[0] + y * F.f[1] + z * F.f[2], x * F.u[0] + y * F.u[1] + z * F.u[2], x * F.l[0] + y * F.l[1] + z * F.l[2]];
+  const toWorld = (F, v) => [0, 1, 2].map(d => v[0] * F.f[d] + v[1] * F.u[d] + v[2] * F.l[d]);
+  // v turned by angle a about the cabin's side axis (up: hoods and lids) or its vertical one (doors)
+  const swung = (h, v, a) => { const c = Math.cos(a * h.dir), s = Math.sin(a * h.dir); return h.up ? [v[0] * c - v[1] * s, v[0] * s + v[1] * c, v[2]] : [v[0] * c + v[2] * s, v[1], v[2] * c - v[0] * s]; };
+  function swing(dt) {
+    for (let k = swinging.length - 1; k >= 0; k--) {
+      const h = swinging[k], F = h.F, b = h.p.bi, soft = Math.min(1, dt / 0.003);
+      for (let d = 0; d < 3; d++) { h.acc[d] += soft * ((F.v[d] - h.v[d]) / dt - h.acc[d]); h.v[d] = F.v[d]; }
+      const f = local(F, -h.acc[0], -h.acc[1] - G, -h.acc[2]), r = swung(h, h.c, h.a), r2 = h.up ? r[0] * r[0] + r[1] * r[1] : r[0] * r[0] + r[2] * r[2];
+      h.w += dt * h.dir * (h.up ? r[0] * f[1] - r[1] * f[0] : r[2] * f[0] - r[0] * f[2]) / (4 / 3 * r2);
+      let a = h.a + h.w * dt;
+      if (a < 0) { a = 0; h.w = 0; }
+      if (h.front) {   // the crushed front pushes the hood up
+        const o = where(h.line), e = where(h.front), x = hypot2(e[0] - o[0], e[2] - o[2]), least = Math.min(h.stop, Math.acos(Math.min(1, x / h.len)) - h.tilt);
+        if (a < least) { h.w = Math.max(h.w, Math.min(40, (least - h.a) / dt)); a = Math.min(least, h.a + 40 * dt); }
+      }
+      const pull = bm[b] * (hypot3(f[0], f[1], f[2]) + h.w * h.w * Math.sqrt(r2));
+      const off = pull > HINGE.force || (a >= h.stop && h.w > 3);
+      if (a > h.stop) { a = h.stop; h.w = 0; }
+      h.a = a;
+      // the panel's pose: at its hinge line, turned with the cabin and by its opening
+      const o = where(h.line), c = toWorld(F, swung(h, h.c, a)), ax = h.axes.map(v => toWorld(F, swung(h, v, a))), q = quatFromMatrix([0, 1, 2].map(d => ax.map(v => v[d])));
+      for (let d = 0; d < 3; d++) bc[3 * b + d] = bcp[3 * b + d] = o[d] + c[d];
+      for (let d = 0; d < 4; d++) bq[4 * b + d] = bqp[4 * b + d] = q[d];
+      by0[b] = bc[3 * b + 1];
+      if (off) { swinging.splice(k, 1); checked(h.p.name, () => tearOff(h)); }
+    }
+  }
+  // the hinges break: the panel leaves with its nodes' momentum, and as much of its swing as they can pay for
+  function tearOff(h) {
+    const b = h.p.bi, b3 = 3 * b, g = gather(h.p);
+    debris.find(d => d.body === b).free = t;
+    if (!g) return;
+    const e = h.up ? h.F.l : h.F.u, spare = Math.max(0, g.ke - 0.5 * (g.P[0] * g.P[0] + g.P[1] * g.P[1] + g.P[2] * g.P[2]) / g.M);
+    rotInv(b, e[0], e[1], e[2], S3);
+    const I = S3[0] * S3[0] / binvI[b3] + S3[1] * S3[1] / binvI[b3 + 1] + S3[2] * S3[2] / binvI[b3 + 2], w = Math.sign(h.w) * Math.min(Math.abs(h.w), Math.sqrt(2 * spare / I));
+    bm[b] = g.M; binvM[b] = 1 / g.M;
+    for (let d = 0; d < 3; d++) { bv[b3 + d] = g.P[d] / g.M; bw[b3 + d] = w * h.dir * e[d]; }
+    by0[b] = bc[b3 + 1] - g.pe / (g.M * G);
+    bstate[b] = AWAKE; bsleep[b] = 0;
+    Wfrac += spare - 0.5 * I * w * w;
+    freePart(h.p, g);
   }
   function spawnWheel(cw) {
     const spec = cw.U.spec, frame = cw.U.frame, IW = cw.U.IW;
@@ -1806,22 +2081,28 @@ function createImpactSim(cfg) {
     const ey = [ez[1] * ex[2] - ez[2] * ex[1], ez[2] * ex[0] - ez[0] * ex[2], ez[0] * ex[1] - ez[1] * ex[0]];
     const q = quatFromMatrix([[ex[0], ey[0], ez[0]], [ex[1], ey[1], ez[1]], [ex[2], ey[2], ez[2]]]);
     // rolling spin about the axle, exactly the spin counted for it so far (see wheelSpinEnergy)
-    const R = spec.wheelRadius, fh = Math.hypot(frame.f[0], frame.f[2]);
+    const R = spec.wheelRadius, fh = hypot2(frame.f[0], frame.f[2]);
     const wl = (Px / M * frame.f[0] + Pz / M * frame.f[2]) / R;
     const Lx = IW * wl * frame.f[2] / fh, Lz = -IW * wl * frame.f[0] / fh;
     const keSpin = 0.5 * IW * wl * wl;
     Wfrac += startBody(b, M, S1[0], S1[1], S1[2], Px, Py, Pz, Lx, 0, Lz, IW, ke + keSpin, pe, q);
     const flat = spec.rimRadius + TYRE_FLAT * (R - spec.rimRadius);
     bkind[b] = 2; bwheel[2 * b] = cw.burst >= 0 ? flat : R; bwheel[2 * b + 1] = 0.5 * spec.tireWidth;
+    const rim = [], at = [], h = spec.hubs[cw.key];
+    for (let k = 0; k < 16; k++) for (const side of [-1, 1]) {   // ten around each side of the tire and six on the rim
+      const r = k < 10 ? R : 0.5 * R, a = k < 10 ? k * Math.PI / 5 : k * Math.PI / 3, x = r * Math.cos(a), y = r * Math.sin(a), z = side * 0.5 * spec.tireWidth;
+      rim.push(x, y, z); at.push([h[0] + x, h[1] + y, h[2] + s * z]);
+    }
+    startHull(b, rim, cw.U, at);
     for (const a of cw.nodes) { setNodeMass(a, mass[a] - m); wheelNode[a] = 0; muRoll[a] = MU_ROLL; }
     cw.body = b; cw.t = t;
-    debris.push({ name: 'RIGID_Mech_Wheel', key: cw.key, kind: 'wheel', unit: cw.unit, body: b, t, burst: cw.burst, pos: [bc[3 * b], bc[3 * b + 1], bc[3 * b + 2]], quat: Array.from(bq.subarray(4 * b, 4 * b + 4)) });
-    events.push({ t, type: 'detach', x: S1[0], y: S1[1], z: S1[2], mag: Math.hypot(Px, Py, Pz) / M, mass: M, part: 'Wheel' + cw.key });
+    debris.push({ name: 'RIGID_Mech_Wheel', key: cw.key, kind: 'wheel', unit: cw.unit, body: b, t, free: t, burst: cw.burst, pos: [bc[3 * b], bc[3 * b + 1], bc[3 * b + 2]], quat: Array.from(bq.subarray(4 * b, 4 * b + 4)) });
+    events.push({ t, type: 'detach', x: S1[0], y: S1[1], z: S1[2], mag: hypot3(Px, Py, Pz) / M, mass: M, part: 'Wheel' + cw.key });
   }
   // Contact points of a debris body, as world offsets from its centre. A wheel uses the lowest point
   // of each tread edge (so it rolls smoothly), the point of each edge nearest the barrier, and 8
   // points around each edge (so it can lie on its side).
-  const PT = new Float64Array(3 * 24);
+  const PT = new Float64Array(3 * 24), EDGE = Float64Array.from({ length: 16 }, (_, i) => (i & 1 ? Math.sin : Math.cos)((i >> 1) * Math.PI / 4));
   function bodyPoints(b, out) {
     if (bkind[b] === 1) {
       const L = bpts[b], np = L.length / 3;
@@ -1834,13 +2115,13 @@ function createImpactSim(cfg) {
     let np = 0;
     const push = (x, y, z) => { out[3 * np] = x; out[3 * np + 1] = y; out[3 * np + 2] = z; np++; };
     for (const side of [-1, 1]) {
-      let dx = ay * ax, dy = -1 + ay * ay, dz = ay * az, dl = Math.hypot(dx, dy, dz);
+      let dx = ay * ax, dy = -1 + ay * ay, dz = ay * az, dl = hypot3(dx, dy, dz);
       if (dl > 0.15) push(side * hw * ax + R * dx / dl, side * hw * ay + R * dy / dl, side * hw * az + R * dz / dl);
       if (rigid) {
-        dx = 1 - ax * ax; dy = -ax * ay; dz = -ax * az; dl = Math.hypot(dx, dy, dz);
+        dx = 1 - ax * ax; dy = -ax * ay; dz = -ax * az; dl = hypot3(dx, dy, dz);
         if (dl > 0.15) push(side * hw * ax + R * dx / dl, side * hw * ay + R * dy / dl, side * hw * az + R * dz / dl);
       }
-      for (let k = 0; k < 8; k++) { rot(b, R * Math.cos(k * Math.PI / 4), R * Math.sin(k * Math.PI / 4), side * hw, S5); push(S5[0], S5[1], S5[2]); }
+      for (let k = 0; k < 8; k++) { rot(b, R * EDGE[2 * k], R * EDGE[2 * k + 1], side * hw, S5); push(S5[0], S5[1], S5[2]); }
     }
     return np;
   }
@@ -1850,11 +2131,256 @@ function createImpactSim(cfg) {
       const np = bodyPoints(b, PT);
       for (let q = 0; q < np; q++) contactPoint(b, PT[3 * q], PT[3 * q + 1], PT[3 * q + 2], dt, dt2);
     }
+    const look = hullTick % 5 === 0 || dt > DT_FINE, seek = hullTick++ % 25 === 0;
+    for (let b = nb; b < NB; b++) if (hulls[b]) for (const h of hulls[b]) hullContacts(b, h, look, seek, dt);
+  }
+
+  // the nodes of the cell hullE, t that carry a force on it (not the ghosts) and their inverse mass
+  function carrier(U, q) {
+    let sum = 0;
+    for (let e = 0; e < 8; e++) { const a = hullE[e] + U.off; q.idx[e] = a; q.w[e] = ghost[a] ? 0 : Math.max(0, cornerWeight(q.t, 0, e)); sum += q.w[e]; }
+    if (sum < 0.05) return false;
+    q.inv = 0;
+    for (let e = 0; e < 8; e++) { q.w[e] /= sum; q.inv += q.w[e] * q.w[e] * W[q.idx[e]]; }
+    return true;
+  }
+  // Loose parts and wheels against the cars' bodies. The hull is the car's undeformed shape (its
+  // profile from the side, its width at each height), carried by the lattice as it deforms: a contact
+  // point is traced back to where it is in the undeformed car, and if that is inside, it is pushed
+  // out through the face it came in by. A part that has just come off starts on the surface it was
+  // mounted on, and until it is clear of the body it only goes out through that face. For its first
+  // HULL_FOLD_TIME it folds: crushed between the wall and the car, each point carries at most
+  // HULL_FOLD. (The lattice's strength already includes the panels', so they must not hold the car up
+  // a second time.) After that, how deep a point may be inside shrinks to nothing, at HULL_CLEAR.
+  const HULL_FLOOR = 0.12;                         // the underbody, below the lowest nodes (m)
+  const HULL_FOLD = 300, HULL_FOLD_TIME = 0.1;     // N per contact point, s
+  const HULL_CLEAR = 2;                            // m/s, also the fastest a contact pushes a part out
+  const hulls = new Array(NB).fill(null), hullC = [];
+  let react = null;   // (the GPU solver: see looseSteps)
+  let hullTick = 0;
+  // a car's half width at each height (5 cm bins from the lowest nodes up), from its side panels
+  function sideProfile(U) {
+    const sp = U.spec, N = Math.ceil((sp.yTop - sp.yBottom) / 0.05) + 1, w = new Float64Array(N);
+    for (const p of sp.parts) if (/Door|Fender/.test(p.name)) for (const s of p.samples) { const i = Math.max(0, Math.min(N - 1, Math.round((s[1] - sp.yBottom) / 0.05))); w[i] = Math.max(w[i], Math.abs(s[2])); }
+    let last = 0;
+    for (let i = 0; i < N; i++) if (w[i]) last = w[i]; else w[i] = last;
+    for (let i = N - 1; i >= 0; i--) if (w[i]) last = w[i]; else w[i] = last || sp.width / 2;
+    return w;
+  }
+  // how deep the undeformed point r is under each face: front, rear, top, underbody, right, left
+  function hullDepths(U, r, out) {
+    const sp = U.spec, u = r[0] - sp.xMin, S = U.side || (U.side = sideProfile(U)), w = S[Math.max(0, Math.min(S.length - 1, Math.round((r[1] - sp.yBottom) / 0.05)))];
+    const slope = (topHeight(u + 0.05, sp) - topHeight(u - 0.05, sp)) / 0.1;
+    out[0] = sp.length - u; out[1] = u; out[2] = (topHeight(u, sp) - r[1]) / hypot2(1, slope); out[3] = r[1] - sp.yBottom + HULL_FLOOR;
+    out[4] = w - r[2]; out[5] = w + r[2]; out[6] = slope;
+    return out;
+  }
+  // where world point p is in the undeformed car: from the lattice cell h.c it was last in, by
+  // Newton's method, walking to the neighbouring cells (stay: only in that cell). False if it's
+  // outside or can't be found.
+  function restPoint(U, h, px, py, pz, stay) {
+    const sp = U.spec, uc = U.car, cells = U.cells || (U.cells = latticeCells(U)), ny = sp.ny - 1, nz = sp.nz - 1, c = h.c, s = h.s;
+    for (let it = 0; it < 14; it++) {
+      const s0 = s[0], s1 = s[1], s2 = s[2], base = 8 * ((c[0] * ny + c[1]) * nz + c[2]);
+      if (cells[base] < 0) return false;
+      let fx = -px, fy = -py, fz = -pz, a0 = 0, a1 = 0, a2 = 0, b0 = 0, b1 = 0, b2 = 0, c0 = 0, c1 = 0, c2 = 0;
+      const r0 = 1 - s0, r1 = 1 - s1, r2 = 1 - s2;
+      for (let e = 0; e < 4; e++) {   // the cell's four edges along x: node i is at its rear end, j at its front end
+        const up = e & 1, right = e & 2, wy = up ? s1 : r1, wz = right ? s2 : r2, yz = wy * wz, ly = r0 * wy, hy = s0 * wy, lz = r0 * wz, hz = s0 * wz, w = ly * wz, v = hy * wz;
+        const i = cells[base + 2 * e], j = cells[base + 2 * e + 1], x = X[i], y = X[i + 1], z = X[i + 2], xx = X[j], yy = X[j + 1], zz = X[j + 2];
+        fx = fx + w * x + v * xx; fy = fy + w * y + v * yy; fz = fz + w * z + v * zz;
+        a0 = a0 - yz * x + yz * xx; a1 = a1 - yz * y + yz * yy; a2 = a2 - yz * z + yz * zz;
+        const lb = up ? lz : -lz, hb = up ? hz : -hz, lc = right ? ly : -ly, hc = right ? hy : -hy;
+        b0 = b0 + lb * x + hb * xx; b1 = b1 + lb * y + hb * yy; b2 = b2 + lb * z + hb * zz;
+        c0 = c0 + lc * x + hc * xx; c1 = c1 + lc * y + hc * yy; c2 = c2 + lc * z + hc * zz;
+      }
+      const k0 = b1 * c2 - b2 * c1, k1 = b2 * c0 - b0 * c2, k2 = b0 * c1 - b1 * c0, det = a0 * k0 + a1 * k1 + a2 * k2;
+      if (Math.abs(det) < 1e-6) return false;
+      RS[0] = (fx * k0 + fy * k1 + fz * k2) / det;
+      RS[1] = (a0 * (fy * c2 - fz * c1) + a1 * (fz * c0 - fx * c2) + a2 * (fx * c1 - fy * c0)) / det;
+      RS[2] = (a0 * (b1 * fz - b2 * fy) + a1 * (b2 * fx - b0 * fz) + a2 * (b0 * fy - b1 * fx)) / det;
+      let small = true, moved = false;
+      for (let d = 0; d < 3; d++) {
+        const step = RS[d], top = d === 0 ? sp.nx - 2 : d === 1 ? sp.ny - 2 : sp.nz - 2;
+        s[d] -= step > 0.7 ? 0.7 : step < -0.7 ? -0.7 : step;
+        if (Math.abs(step) > 1e-3) small = false;
+        if (stay) { if (s[d] < -0.5 || s[d] > 1.5) return false; } else if (s[d] < 0 && c[d] > 0) { c[d]--; s[d] += 1; moved = true; } else if (s[d] > 1 && c[d] < top) { c[d]++; s[d] -= 1; moved = true; }
+        if (s[d] < -1.5 || s[d] > 2.5) return false;
+      }
+      if (small && !moved) {
+        if (stay && !(Math.min(s[0], s[1], s[2]) > -0.01 && Math.max(s[0], s[1], s[2]) < 1.01)) return false;
+        h.r[0] = uc.colX[c[0]] + s[0] * (uc.colX[c[0] + 1] - uc.colX[c[0]]); h.r[1] = sp.yBottom + (c[1] + s[1]) * uc.sy; h.r[2] = -sp.latHalfW + (c[2] + s[2]) * uc.sz;
+        return true;
+      }
+    }
+    return false;
+  }
+  const RS = new Float64Array(3);
+  // where the 8 nodes of every lattice cell are in X (bit 0: x, 1: y, 2: z); -1 first if one is missing
+  function latticeCells(U) {
+    const sp = U.spec, { nx, ny, nz } = sp, out = new Int32Array(8 * (nx - 1) * (ny - 1) * (nz - 1));
+    let o = 0;
+    for (let i = 0; i < nx - 1; i++) for (let j = 0; j < ny - 1; j++) for (let k = 0; k < nz - 1; k++, o += 8) {
+      let all = true;
+      for (let q = 0; q < 8; q++) { const a = U.car.grid[((i + (q & 1)) * ny + j + ((q >> 1) & 1)) * nz + k + (q >> 2)]; if (a < 0) all = false; out[o + q] = 3 * (a + U.off); }
+      if (!all) out[o] = -1;
+    }
+    return out;
+  }
+  // start following body b's contact points (offsets pts from its centre, in its own axes) against
+  // every car; own: the car it came off, rest: its points' places in that car
+  function startHull(b, pts, own, rest) {
+    const m = pts.length / 3;
+    hulls[b] = units.filter(U => U.spec.parts).map((U) => {
+      const h = { U, near: false, any: false, first: U === own, fold: U === own ? t + HULL_FOLD_TIME : 0, folded: false, pts: [] };
+      for (let q = 0; q < m; q++) h.pts.push({ l: [pts[3 * q], pts[3 * q + 1], pts[3 * q + 2]], placed: false, c: new Int32Array(3), s: new Float64Array(3), r: new Float64Array(3), face: -1, d0: 0, on: false, idx: new Int32Array(8), t: new Float64Array(3), w: new Float64Array(8), inv: 0, n: new Float64Array(3) });
+      if (h.first) {
+        const mean = [0, 0, 0, Infinity, 0, 0], D = hullD;   // (nothing is mounted under the car)
+        h.pts.forEach((q, i) => { cellAt(U, q, ...rest[i]); hullDepths(U, rest[i], D); for (let f = 0; f < 6; f++) mean[f] += D[f]; });
+        const face = mean.indexOf(Math.min(...mean));
+        h.pts.forEach((q, i) => { q.face = face; q.d0 = Math.max(0, hullDepths(U, rest[i], D)[face]); });
+      }
+      return h;
+    });
+  }
+  const hullBy = new Int32Array(6), hullD = new Float64Array(7), hullE = new Int32Array(8), hullT = new Float64Array(3);
+  function cellAt(U, q, x, y, z) {   // the lattice cell of undeformed point (x, y, z)
+    const sp = U.spec, uc = U.car, colX = uc.colX, c = q.c, s = q.s;
+    let i = 0;
+    while (i < sp.nx - 2 && x >= colX[i + 1]) i++;
+    const fj = (y - sp.yBottom) / uc.sy, fk = (z + sp.latHalfW) / uc.sz, j = Math.max(0, Math.min(sp.ny - 2, Math.floor(fj))), k = Math.max(0, Math.min(sp.nz - 2, Math.floor(fk)));
+    c[0] = i; c[1] = j; c[2] = k;
+    s[0] = Math.max(0, Math.min(1, (x - colX[i]) / (colX[i + 1] - colX[i]))); s[1] = Math.max(0, Math.min(1, fj - j)); s[2] = Math.max(0, Math.min(1, fk - k));
+    q.placed = true;
+  }
+  function hullMean(q, A, B, out) {   // the mean of A (minus B) over the nodes that carry the contact
+    let x = 0, y = 0, z = 0;
+    for (let c = 0; c < 8; c++) {
+      const w = q.w[c];
+      if (!w) continue;
+      const o = 3 * q.idx[c];
+      if (B) { x += w * (A[o] - B[o]); y += w * (A[o + 1] - B[o + 1]); z += w * (A[o + 2] - B[o + 2]); }
+      else { x += w * A[o]; y += w * A[o + 1]; z += w * A[o + 2]; }
+    }
+    out[0] = x; out[1] = y; out[2] = z;
+  }
+  function hullPush(q, A, x, y, z) {
+    for (let c = 0; c < 8; c++) if (q.w[c]) { const a = q.idx[c], f = q.w[c] * W[a]; A[3 * a] += f * x; A[3 * a + 1] += f * y; A[3 * a + 2] += f * z; }
+    if (!react) return;
+    react.any = true;
+    for (let c = 0; c < 8; c++) if (q.w[c]) {
+      const o = 3 * q.idx[c], f = q.w[c] * W[q.idx[c]], p = [f * x, f * y, f * z];
+      for (let d = 0; d < 3; d++) if (A === X) { react.x[o + d] += p[d]; react.d[o + d] += p[d]; } else react.v[o + d] += p[d];
+    }
+  }
+  // the same from the cells around the lattice node nearest to p, if one is near: in a crushed front
+  // the place the cabin's position suggests is far off, and the walk doesn't always arrive
+  function seekPoint(U, q, px, py, pz) {
+    if (px < seekBox[0] || px > seekBox[1] || py < seekBox[2] || py > seekBox[3] || pz < seekBox[4] || pz > seekBox[5]) return false;
+    const uc = U.car, sp = U.spec;
+    let best = 0.09, a = -1;
+    for (let e = 0, o = 3 * U.off; e < U.n; e++, o += 3) {
+      const dx = X[o] - px;
+      if (dx > 0.301 || dx < -0.301) continue;   // (further than best)
+      const dy = X[o + 1] - py, dz = X[o + 2] - pz, d2 = dx * dx + dy * dy + dz * dz;
+      if (d2 < best) { best = d2; a = e; }
+    }
+    if (a < 0) return false;
+    for (let e = 0; e < 8; e++) {
+      const i = uc.ijk[3 * a] - (e & 1), j = uc.ijk[3 * a + 1] - ((e >> 1) & 1), k = uc.ijk[3 * a + 2] - (e >> 2);
+      if (i < 0 || j < 0 || k < 0 || i > sp.nx - 2 || j > sp.ny - 2 || k > sp.nz - 2) continue;
+      q.c[0] = i; q.c[1] = j; q.c[2] = k; q.s[0] = q.s[1] = q.s[2] = 0.5; q.placed = true;
+      if (restPoint(U, q, px, py, pz, true)) return true;
+    }
+    return false;
+  }
+  // the box round car U's nodes, and as far beyond it as seekPoint looks
+  const seekBox = new Float64Array(6);
+  function boxNodes(U) {
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+    for (let e = 0, o = 3 * U.off; e < U.n; e++, o += 3) {
+      const x = X[o], y = X[o + 1], z = X[o + 2];
+      if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; if (z < z0) z0 = z; if (z > z1) z1 = z;
+    }
+    seekBox[0] = x0 - 0.301; seekBox[1] = x1 + 0.301; seekBox[2] = y0 - 0.301; seekBox[3] = y1 + 0.301; seekBox[4] = z0 - 0.301; seekBox[5] = z1 + 0.301;
+  }
+  function hullContacts(b, h, look, seek, dt) {
+    const U = h.U, sp = U.spec, F = U.frame, b3 = 3 * b, reach = 1.6;
+    if (look) {
+      // far from the car: nothing to do
+      const dx = bc[b3] - F.o[0], dy = bc[b3 + 1] - F.o[1], dz = bc[b3 + 2] - F.o[2], cr = U.car.cabinRest;
+      const lx = cr[0] + dx * F.f[0] + dy * F.f[1] + dz * F.f[2], ly = cr[1] + dx * F.u[0] + dy * F.u[1] + dz * F.u[2], lz = cr[2] + dx * F.l[0] + dy * F.l[1] + dz * F.l[2];
+      h.near = lx > sp.xMin - reach && lx < sp.xMin + sp.length + reach && Math.abs(lz) < sp.width / 2 + reach && ly < sp.yTop + reach;
+      if (!h.near) { h.first = false; h.any = false; for (const q of h.pts) { q.on = false; q.placed = false; q.face = -1; } return; }
+      if (bstate[b] !== AWAKE && hypot3(F.v[0], F.v[1], F.v[2]) < 0.5) return;
+      // (points that came in by opposite faces would hold the part in: the fewer change sides)
+      let any = false;
+      const by = hullBy.fill(0);
+      if (seek) boxNodes(U);
+      h.any = false;   // (whether any point is on)
+      if (!h.first) for (const q of h.pts) if (q.face >= 0) by[q.face]++;
+      for (const q of h.pts) {
+        if (!h.first && q.face >= 0 && by[q.face] < by[q.face ^ 1]) q.face ^= 1;
+        rot(b, q.l[0], q.l[1], q.l[2], S5);
+        if (!q.placed) cellAt(U, q, lx + S5[0] * F.f[0] + S5[1] * F.f[1] + S5[2] * F.f[2], ly + S5[0] * F.u[0] + S5[1] * F.u[1] + S5[2] * F.u[2], lz + S5[0] * F.l[0] + S5[1] * F.l[1] + S5[2] * F.l[2]);
+        const wx = bc[b3] + S5[0], wy = bc[b3 + 1] + S5[1], wz = bc[b3 + 2] + S5[2];
+        q.on = restPoint(U, q, wx, wy, wz) || (seek && seekPoint(U, q, wx, wy, wz));
+        if (!q.on) { q.placed = false; if (!h.first) q.face = -1; continue; }
+        hullDepths(U, q.r, hullD);
+        let f = q.face < 0 ? 0 : q.face;
+        for (let e = 0; e < 6; e++) { if (hullD[e] <= 0) q.on = false; if (q.face < 0 && by[e] >= by[e ^ 1] && (hullD[e] < hullD[f] || by[f] < by[f ^ 1])) f = e; }
+        if (!q.on) { if (!h.first) q.face = -1; continue; }
+        any = true;
+        q.face = f;
+        if (h.first && t >= h.fold) { if (!h.folded) q.d0 = Math.max(0, hullD[f]); q.d0 = Math.max(0, Math.min(q.d0, hullD[f]) - HULL_CLEAR * (dt > DT_FINE ? dt : 5 * dt)); }
+        const d = hullD[f] - (h.first ? q.d0 : 0);
+        if (d <= 0) { q.on = false; continue; }
+        // the face's way out, turned with the cabin, and the surface point above it in the deformed car
+        const k = 1 / hypot2(1, hullD[6]), N = f === 0 ? [1, 0, 0] : f === 1 ? [-1, 0, 0] : f === 2 ? [-hullD[6] * k, k, 0] : f === 3 ? [0, -1, 0] : f === 4 ? [0, 0, 1] : [0, 0, -1];
+        for (let e = 0; e < 3; e++) q.n[e] = N[0] * F.f[e] + N[1] * F.u[e] + N[2] * F.l[e];
+        embedPoint(U.car, q.r[0] + N[0] * d, q.r[1] + N[1] * d, q.r[2] + N[2] * d, hullE, 0, q.t, 0, null);
+        if (!carrier(U, q)) { q.on = false; continue; }
+        h.any = true;
+      }
+      if (t >= h.fold) h.folded = true;
+      if (!any && h.first) { h.first = false; for (const q of h.pts) q.face = -1; }
+    }
+    if (!h.near || !h.any) return;
+    for (const q of h.pts) {
+      if (!q.on) continue;
+      rot(b, q.l[0], q.l[1], q.l[2], S5);
+      const rx = S5[0], ry = S5[1], rz = S5[2], nx = q.n[0], ny = q.n[1], nz = q.n[2];
+      embeddedPos(X, q.idx, 0, q.t, 0, S4);
+      const gap = (bc[b3] + rx - S4[0]) * nx + (bc[b3 + 1] + ry - S4[1]) * ny + (bc[b3 + 2] + rz - S4[2]) * nz;
+      if (gap >= 0) continue;
+      hullMean(q, X, P, S8);
+      pointDisp(b, rx, ry, rz, S7);
+      const appr = -((S7[0] - S8[0]) * nx + (S7[1] - S8[1]) * ny + (S7[2] - S8[2]) * nz);
+      if (bstate[b] !== AWAKE) { if (appr < 0.5 * dt) continue; wake(b); }
+      const pen = Math.min(-gap, Math.max(0, appr + HULL_CLEAR * dt));
+      if (pen <= 0) continue;
+      const dl = Math.min(pen / (genInvMass(b, rx, ry, rz, nx, ny, nz) + q.inv), t < h.fold ? HULL_FOLD * dt * dt : Infinity);
+      applyCorr(b, rx, ry, rz, dl * nx, dl * ny, dl * nz);
+      hullPush(q, X, -dl * nx, -dl * ny, -dl * nz);
+      hullC.push(q);
+      addContact(KIND_BODY_HULL, b, hullC.length - 1, nx, ny, nz, dl, rx, ry, rz);
+    }
   }
   const PR = 0.02;   // contact radius of a debris point against a brick
   function contactPoint(b, rx, ry, rz, dt, dt2) {
     const b3 = 3 * b, wx = bc[b3] + rx, wy = bc[b3 + 1] + ry, wz = bc[b3 + 2] + rz;
-    if (wy < 0) {
+    if (ground && groundUnder(ground, wx, wz, GN)) {
+      const nx = GN[1], ny = GN[2], nz = GN[3], deep = (GN[0] - wy) * ny;
+      if (deep > 0) {
+        pointDisp(b, rx, ry, rz, S7);
+        const pen = Math.min(deep, Math.max(0, MAX_SEPARATION * dt - (S7[0] * nx + S7[1] * ny + S7[2] * nz)));
+        if (pen > 0) {
+          const dl = pen / genInvMass(b, rx, ry, rz, nx, ny, nz);
+          applyCorr(b, rx, ry, rz, dl * nx, dl * ny, dl * nz);
+          addContact(KIND_BRICK_GROUND, b, -1, nx, ny, nz, dl, rx, ry, rz);
+        }
+      }
+    } else if (wy < 0) {
       pointDisp(b, rx, ry, rz, S7);
       const pen = Math.min(-wy, Math.max(0, MAX_SEPARATION * dt - S7[1]));
       if (pen > 0) {
@@ -1876,6 +2402,7 @@ function createImpactSim(cfg) {
       return;
     }
     if (staticObs) {
+      if (world && clearOf(wx, wz)) return;
       const d = obstacleSDF(wx, wy, wz, G3);
       if (d < 0 && G3[1]) {
         // on a box's roof (a bus or tanker in the Destruction mode)
@@ -2012,7 +2539,7 @@ function createImpactSim(cfg) {
     // crack / shatter origin: the contact point, else the pane point nearest the most strained node
     if (hit >= 0) return { cause: 'contact', origin: pts[hit] };
     const r = car.rest;
-    return { cause: 'frame', origin: pts.reduce((o, q) => Math.hypot(q[0] - r[3 * best], q[1] - r[3 * best + 1], q[2] - r[3 * best + 2]) < Math.hypot(o[0] - r[3 * best], o[1] - r[3 * best + 1], o[2] - r[3 * best + 2]) ? q : o, pts[0]) };
+    return { cause: 'frame', origin: pts.reduce((o, q) => hypot3(q[0] - r[3 * best], q[1] - r[3 * best + 1], q[2] - r[3 * best + 2]) < hypot3(o[0] - r[3 * best], o[1] - r[3 * best + 1], o[2] - r[3 * best + 2]) ? q : o, pts[0]) };
   }
   // The break of pane pn at frame k (time tb): its glass entry and event, with the pane's centre
   // position and velocity from the recorded frames
@@ -2026,7 +2553,7 @@ function createImpactSim(cfg) {
     const vel = [(B[0] - A[0]) / h, (B[1] - A[1]) / h, (B[2] - A[2]) / h];
     return {
       glass: { name: p.name, unit: u, laminated: !!p.laminated, lamp: pn.lamp, t: tb, frame: k, cause, origin: origin.slice(), centre: at, vel },
-      event: { t: tb, type: p.laminated ? 'crack' : 'glass', x: at[0], y: at[1], z: at[2], mag: Math.hypot(vel[0], vel[1], vel[2]), mass: p.area * (pn.glass ? 5 : 2), part: p.name },
+      event: { t: tb, type: p.laminated ? 'crack' : 'glass', x: at[0], y: at[1], z: at[2], mag: hypot3(vel[0], vel[1], vel[2]), mass: p.area * (pn.glass ? 5 : 2), part: p.name },
     };
   }
   // Glass while the run goes on (the Race game's crash camera): the same tests as glassBreaks on
@@ -2270,18 +2797,63 @@ function createImpactSim(cfg) {
   const now = (typeof performance !== 'undefined') ? () => performance.now() : () => Date.now();
 
   // ---------------------------------------------------------------- the GPU solver (opt-in)
-  // cfg.gpu: a device from CrashGPU.init() (gpu-lattice.js). Every barrier but the brick wall, one or
-  // several vehicles; parts don't come off nor tyres burst. The lattice steps run on the GPU in
-  // batches, one recorded frame's worth at a time; the state comes back at every frame, where the
-  // bookkeeping (telemetry, frames, energies) runs as for the CPU solver. Friction heat is not
-  // tracked there: it stays in the "contact, damping & solver" share of the energy. If the GPU
-  // can't take this set-up, the CPU solves it (gpuFallback says why).
+  // cfg.gpu: a device from CrashGPU.init() (gpu-lattice.js). Every barrier, one or several vehicles.
+  // The steps of the lattice (and the brick wall) run on the GPU in batches, one recorded frame's worth at a
+  // time; the state comes back at every frame, where the bookkeeping (telemetry, frames, energies)
+  // runs as for the CPU solver, and so do the parts that came off (looseSteps). If the GPU can't take
+  // this set-up, the CPU solves it (gpuFallback says why).
   let gpu = null, gpuRunning = false, gpuMs = 0, gpuBatches = 0, gpuSteps = 0, gpuError = null, gpuFallback = null;
-  if (cfg.gpu && wall) gpuFallback = 'the GPU solver has no brick wall';
-  else if (cfg.gpu && world && world.shapes.length > 160) gpuFallback = 'too many world obstacles for the GPU solver';
+  const nodeFloor = () => Float64Array.from(wheelNode, (w, a) => w ? wheelFloor[a] : clear[a]);
+  // After a batch: the same steps again for what comes off, with the lattice moving in a straight line
+  // from where it was (X, V) to where the GPU brought it (X1, V1). What the loose parts push it by is
+  // kept in react (x: position, v: velocity, d: this step's push): within the batch a pushed node
+  // moves on freely; for the lattice itself the push counts in the next batch, as a steady force
+  // (returned, as each node's change of velocity). The new masses and tyre radii go to the GPU too.
+  // Bricks (B1: where the GPU brought them) move the same way; a push on one is its speed after the batch.
+  function looseSteps(dts, X1, V1, B1) {
+    const X0 = X.slice(), V0 = V.slice(), T = dts.reduce((a, b) => a + b, 0);
+    const c0 = B1 && bc.slice(0, 3 * nb), q0 = B1 && bq.slice(0, 4 * nb), kick = B1 && new Float64Array(3 * nb);
+    if (B1) { bv.set(B1.v); bw.set(B1.w); for (let b = 0; b < nb; b++) if (B1.state[b] === AWAKE) wake(b); }
+    react = { any: false, x: new Float64Array(3 * n), v: new Float64Array(3 * n), d: new Float64Array(3 * n) };
+    let s = 0;
+    for (const dt of dts) {
+      s += dt;
+
+      const f = s / T;
+      for (let i = 0; i < 3 * n; i++) {
+        P[i] = X[i];
+        react.x[i] += react.v[i] * dt;
+        X[i] = X0[i] + f * (X1[i] - X0[i]) + react.x[i]; V[i] = V0[i] + f * (V1[i] - V0[i]) + react.v[i];
+      }
+      if (B1) for (let b = 0; b < nb; b++) {
+        if (B1.state[b] !== AWAKE) continue;
+        for (let i = 3 * b; i < 3 * b + 3; i++) { bcp[i] = bc[i]; bc[i] = c0[i] + f * (B1.c[i] - c0[i]); bv[i] = B1.v[i]; }
+        for (let i = 4 * b; i < 4 * b + 4; i++) { bqp[i] = bq[i]; bq[i] = q0[i] + f * (B1.q[i] - q0[i]); }
+        const k = 1 / Math.hypot(bq[4 * b], bq[4 * b + 1], bq[4 * b + 2], bq[4 * b + 3]);
+        for (let i = 4 * b; i < 4 * b + 4; i++) bq[i] *= k;
+      }
+      computeFrame();
+      substep(dt, true);
+      if (B1) for (let i = 0; i < 3 * nb; i++) {
+        if (B1.state[i / 3 | 0] !== AWAKE) continue;
+        const v = (bc[i] - c0[i] - f * (B1.c[i] - c0[i])) / dt + bv[i] - B1.v[i];
+        if (Math.abs(v) > 1e-9) kick[i] += v;   // (less is rounding)
+      }
+      t += dt;
+    }
+    if (B1) {
+      for (let i = 0; i < 3 * nb; i++) B1.v[i] += kick[i];
+      for (let b = 0; b < nb; b++) if (bstate[b] === AWAKE) B1.state[b] = AWAKE;   // (some were woken)
+      B1.kicked = kick.some(v => v);
+    }
+    const pushed = react.any ? react.v : null;
+    react = null;
+    X.set(X1); V.set(V1);
+    gpu.update({ W, floor: nodeFloor(), wheel: wheelNode, muRoll, damp });
+    return pushed;
+  }
+  if (cfg.gpu && world && world.shapes.length > 160) gpuFallback = 'too many world obstacles for the GPU solver';
   else if (cfg.gpu) {
-    const floor = new Float64Array(n);
-    for (let a = 0; a < n; a++) floor[a] = wheelNode[a] ? wheelFloor[a] : clear[a];
     const obstacle = rigid ? { kind: 'rigid', height: RIGID_BARRIER.height, halfWidth: RIGID_BARRIER.halfWidth }
       : offset ? { kind: 'offset', side: offset.side, zEdge: offset.zEdge, width: offset.width, height: offset.height, edgeRadius: offset.edgeRadius }
       : pole ? { kind: 'pole', x: pole.x, z: pole.z, r: pole.r, height: pole.height }
@@ -2292,11 +2864,38 @@ function createImpactSim(cfg) {
       solid: HONEYCOMB.solid, mainDepth: HONEYCOMB.main.depth, bumperDepth: HONEYCOMB.bumper.depth, mainStress: HONEYCOMB.main.stress, bumperStress: HONEYCOMB.bumper.stress,
       ijk: car.ijk, ny: spec.ny, nz: spec.nz } : null;
     try {
-      gpu = root.CrashGPU.lattice(cfg.gpu, { n, nc, X, V, W, floor, ghost, wheel: wheelNode, muRoll, unitOf, units: NU, ca, cb, rest, c0, comp, damp, cey, ck,
-        r: spec.nodeRadius, obstacle, honeycomb, G, MU_BODY, MU_WALL, MU_LAT: muLat, MU_CAR, MIN_RATIO, MAX_RATIO, MAX_SEPARATION, NODE_SEPARATION });
+      gpu = root.CrashGPU.lattice(cfg.gpu, { n, nc, X, V, W, floor: nodeFloor(), ghost, wheel: wheelNode, muRoll, unitOf, units: NU, ca, cb, rest, c0, comp, damp, cey, ck,
+        wall: wall ? { nb, center: wall.center, half: wall.half, mass: wall.mass, invI: wall.invI, bond: wall.bond, c: bc, q: bq, v: bv, w: bw, state: bstate, sleep: bsleep, held: held(),
+          compliance: BOND_COMPLIANCE, bondFriction: BOND_FRICTION, sphereR: BRICK_SPHERE_R, wakeForce: WAKE_FORCE, muBrick: MU_BRICK, muGround: MU_GROUND } : null,
+        r: spec.nodeRadius, obstacle, ground, honeycomb, G, MU_BODY, MU_WALL, MU_LAT: muLat, MU_CAR, MIN_RATIO, MAX_RATIO, MAX_SEPARATION, NODE_SEPARATION });
     } catch (e) { gpuFallback = e.message; }
   }
+  // The wall after a batch: its broken joints and what hit the ground, and the bricks' new state. What
+  // the CPU decides (which bricks still hang from the footing, a push by a loose part) goes back.
+  function held() { return Uint8Array.from({ length: nb }, (_, b) => bsupp[b] && hasIntactBond(b) ? 1 : 0); }
+  function takeWall(w, dts, st) {
+    const before = Uint8Array.from(w.state), t0 = t;
+    let broke = false;
+    const pushed = looseSteps(dts, st.X, st.V, w);
+    bc.set(w.c); bq.set(w.q); bv.set(w.v); bw.set(w.w); bstate.set(w.state); bsleep.set(w.sleep);
+    for (let k = 0; k < bondA.length; k++) {
+      if (!w.broke[4 * k] || bondBroken[k]) continue;
+      const a = bondA[k], k3 = 3 * k, L = w.broke[4 * k + 2];
+      bondBroken[k] = 1; broke = true;
+      Wfrac += 0.5 * L * L / BOND_COMPLIANCE;
+      rot(a, bondRa[k3], bondRa[k3 + 1], bondRa[k3 + 2], S3);
+      pendingBreaks.push([bc[3 * a] + S3[0], bc[3 * a + 1] + S3[1], bc[3 * a + 2] + S3[2], w.broke[4 * k + 1], bm[a] + (bondB[k] >= 0 ? bm[bondB[k]] : 0)]);
+    }
+    for (let b = 0; b < nb; b++) if (w.hit[b] > 1.5 && t0 - bdebrisT[b] > 0.05) {
+      bdebrisT[b] = t0;
+      events.push({ t: t0, type: 'debris', x: bc[3 * b], y: 0, z: bc[3 * b + 2], mag: w.hit[b], mass: bm[b] });
+    }
+    if (broke) updateSupport();
+    if (broke || w.kicked || bstate.some((s, b) => b < nb && s !== before[b])) gpu.bricks({ c: bc, q: bq, v: bv, w: bw, state: bstate, sleep: bsleep, held: held() });
+    return pushed;
+  }
   async function gpuLoop() {
+    let pushed = null;
     gpuRunning = true;
     try {
       while (!done) {
@@ -2306,31 +2905,34 @@ function createImpactSim(cfg) {
           const fine = T0 < 0 ? tt < 0.6 : tt < T0 + FINE_WINDOW;
           dts.push((fine ? DT_FINE : DT_COARSE) * (cfg.dtScale || 1)); tt += dts[dts.length - 1];
         } while (tt < nextRecordT - 1e-9 && dts.length < gpu.maxSteps);
-        const rolls = units.map(U => { const fh = Math.hypot(U.frame.f[0], U.frame.f[2]) || 1; return [U.frame.f[0] / fh, U.frame.f[2] / fh]; });
+        const rolls = units.map(U => { const fh = hypot2(U.frame.f[0], U.frame.f[2]) || 1; return [U.frame.f[0] / fh, U.frame.f[2] / fh]; });
         const t1 = now();
+        gpu.push(pushed && Float32Array.from(pushed, v => v / (tt - t)));
         const st = await gpu.run(dts, rolls, gpuSteps, t);
         gpuMs += now() - t1; gpuBatches++;
         if (cancelled) break;
-        X.set(st.X); V.set(st.V);
-        for (let c = 0; c < nc; c++) { rest[c] = st.rest[c]; plastic[c] = st.plastic[c]; Wp += st.wp[c]; }
+        for (let c = 0; c < nc; c++) { rest[c] = st.rest[c]; plastic[c] = st.plastic[c]; Wp += st.wp[c]; if (multi) units[unitOfC[c]].Wp += st.wp[c]; }
+        Qf += st.heat;
         if (hc) { hc.crush.set(st.crush); for (let i = 0; i < st.whc.length; i++) Whc += st.whc[i]; }
         // contact impulses: for the events (once per contact), the barrier's load cell, each vehicle
         let imp = 0, ix = 0, iy = 0, iz = 0, bimp = 0, first = 0xffffffff;
-        for (const U of units) U.force = 0;
+        const force = units.map(() => 0), T = tt - t;
         for (let a = 0; a < n; a++) {
           const o = 8 * a;
           imp += st.imps[o]; ix += st.imps[o + 1]; iy += st.imps[o + 2]; iz += st.imps[o + 3];
-          bimp += st.imps[o + 4]; units[unitOf[a]].force += st.imps[o + 5] / (tt - t);
+          bimp += st.imps[o + 4]; force[unitOf[a]] += st.imps[o + 5] / T; Wmove += st.imps[o + 6];
           if (st.first[a] < first) first = st.first[a];
         }
         impAcc += imp; impX += ix; impY += iy; impZ += iz;
-        barrierForce = bimp / (tt - t);   // the mean over the batch
         if (T0 < 0 && first !== 0xffffffff) {
           let tf = t;
           for (let k = 0; k < first - gpuSteps; k++) tf += dts[k];
           T0 = tf;
           events.push({ t: T0, type: 'first', x: ix / (imp || 1), y: iy / (imp || 1), z: iz / (imp || 1), mag: 0, mass: car.massKg });
         }
+        if (wall) pushed = takeWall(st.wall, dts, st); else if (nd) pushed = looseSteps(dts, st.X, st.V); else { X.set(st.X); V.set(st.V); }
+        barrierForce = bimp / T;   // the mean over the batch
+        units.forEach((U, u) => { U.force = force[u]; });
         gpuSteps += dts.length; t = tt;
         computeFrame();
         pushTel(t, false);
@@ -2442,12 +3044,12 @@ function createImpactSim(cfg) {
       const al = new Float64Array(N);
       for (let i = 0; i < N; i++) {
         const i0 = Math.max(0, i - 1), i1 = Math.min(N - 1, i + 1), h = (i1 - i0) * dt;
-        const fx = S.fx[i], fz = S.fz[i], fl = Math.hypot(fx, fz) || 1;
+        const fx = S.fx[i], fz = S.fz[i], fl = hypot2(fx, fz) || 1;
         al[i] = ((rv.x[i1] - rv.x[i0]) / h) * (-fz / fl) + ((rv.z[i1] - rv.z[i0]) / h) * (fx / fl);
       }
       azRef = cfc(al, dt, 60);
       const i0r = T0 >= 0 ? Math.round(T0 / dt) : 0;
-      for (let i = i0r; i < N; i++) dvRef = Math.max(dvRef, Math.hypot(rv.x[i] - rv.x[i0r], rv.z[i] - rv.z[i0r]));
+      for (let i = i0r; i < N; i++) dvRef = Math.max(dvRef, hypot2(rv.x[i] - rv.x[i0r], rv.z[i] - rv.z[i0r]));
     }
     const i0 = T0 >= 0 ? Math.round(T0 / dt) : 0;
     let peak = 0, vMin = Infinity, iZero = -1, dvMax = 0, latPeak = 0;
@@ -2455,7 +3057,7 @@ function createImpactSim(cfg) {
       if (-axF[i] > peak) peak = -axF[i];
       if (vLong[i] < vMin) vMin = vLong[i];
       if (iZero < 0 && vLong[i] <= 0) iZero = i;
-      const dv = Math.hypot(vLong[i] - vLong[i0], vLat[i] - vLat[i0]);
+      const dv = hypot2(vLong[i] - vLong[i0], vLat[i] - vLat[i0]);
       if (dv > dvMax) dvMax = dv;
       if (Math.abs(azF[i]) > latPeak) latPeak = Math.abs(azF[i]);
     }
@@ -2601,7 +3203,7 @@ function cabinInput(res, u) {
   return { t: Float64Array.from(F.t), names: pts.map(([nm]) => nm), np, p: out };
 }
 
-const api = { G, CAR, VEHICLES, WALL, WALL_STRENGTH, STIFFNESS, RIGID_BARRIER, PROFILE, DAMAGE, HONEYCOMB, POLE_RADIUS, SIDE_STEEL, topHeight, columns, axles, buildCar, buildWall, buildOffset, measurePoints, sideInput, cabinInput, createImpactSim, embedPoint, embeddedPos, cornerWeight, DT_FINE };
+const api = { G, CAR, VEHICLES, WALL, WALL_STRENGTH, STIFFNESS, RIGID_BARRIER, PROFILE, DAMAGE, HONEYCOMB, POLE_RADIUS, SIDE_STEEL, topHeight, columns, axles, buildCar, buildWall, buildOffset, measurePoints, sideInput, cabinInput, createImpactSim, embedPoint, embeddedPos, groundHeight, cornerWeight, DT_FINE };
 root.CrashPhysics = api;
 if (typeof module === 'object' && module.exports) module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);

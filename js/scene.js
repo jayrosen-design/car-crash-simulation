@@ -15,7 +15,7 @@ const Scene3D = (() => {
   const SUN_OFFSET = V(-20, 15, -13);   // sun position relative to the shadow focus (late afternoon, 32 degrees up)
   const SUN_DIR = SUN_OFFSET.clone().normalize();
 
-  let renderer, scene, camera, pipCam, controls, sun, container, raycaster;
+  let renderer, post, phone, scene, camera, pipCam, controls, sun, container, raycaster;
   let pathGroup, handle, rigidBarrier, wallGroup, wallMesh, wallLayout, particles;
   let strainMode = false, xray = false;
   let camMode = 'setup', camSmoothed = null, camInit = false;
@@ -34,6 +34,8 @@ const Scene3D = (() => {
     renderer.toneMapping = T.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.05;
     el.appendChild(renderer.domElement);
+    phone = !!(window.matchMedia && matchMedia('(pointer: coarse)').matches);
+    post = typeof Post === 'object' ? Post.create(renderer, { threshold: 1.5, grade: phone ? null : { contrast: 0.14, saturation: 1.1, lights: [1.02, 1.0, 0.97], vignette: 0.16 } }) : null;
 
     scene = new T.Scene();
     scene.background = new T.Color(0xd9c3ad);
@@ -49,8 +51,8 @@ const Scene3D = (() => {
     controls.maxDistance = 400;
     raycaster = new T.Raycaster();
 
-    scene.add(new T.HemisphereLight(0xc9d6ea, 0x5b4c42, 0.95));
-    sun = new T.DirectionalLight(0xffe0bd, 2.7);
+    scene.add(new T.HemisphereLight(0xc9d6ea, 0x5b4c42, 0.7));
+    sun = new T.DirectionalLight(0xffdcb4, 3.1);
     sun.castShadow = true;
     sun.shadow.mapSize.set(2048, 2048);
     const sc = sun.shadow.camera;
@@ -78,8 +80,18 @@ const Scene3D = (() => {
   const viewSize = () => fixedSize || { w: container.clientWidth, h: container.clientHeight };
   function setFixedSize(w, h) {
     fixedSize = w ? { w, h } : null;
-    renderer.setPixelRatio(fixedSize ? 1 : Math.min(2, window.devicePixelRatio || 1));
+    setQuality(quality);
     resize();
+  }
+  // the picture's quality (quality.js); a saved video always gets the full picture
+  let quality = { scale: 1, shadow: 1, glow: true, rich: true };
+  function setQuality(l) {
+    quality = l;
+    renderer.setPixelRatio(fixedSize ? 1 : Math.min(2, window.devicePixelRatio || 1) * l.scale);
+    const size = 2048 * (fixedSize ? 1 : l.shadow);
+    if (size === sun.shadow.mapSize.x) return;
+    sun.shadow.mapSize.set(size, size);
+    if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; }   // made again at the new size
   }
   function resize() {
     const { w, h } = viewSize();
@@ -107,8 +119,8 @@ const Scene3D = (() => {
   const ENV_FRAG = 'uniform vec3 sunDir; varying vec3 vD; void main(){ vec3 d = normalize(vD); float h = d.y; vec3 c = mix(vec3(0.24,0.22,0.21), vec3(0.95,0.78,0.62), smoothstep(-0.25, 0.0, h)); c = mix(c, vec3(0.70,0.77,0.88), smoothstep(0.02, 0.25, h)); c = mix(c, vec3(0.34,0.48,0.72), smoothstep(0.25, 0.9, h)); float band = step(0.0, h) * (1.0 - smoothstep(0.03, 0.09, h)); c = mix(c, vec3(0.30,0.29,0.30), band * 0.7); float s = max(dot(d, sunDir), 0.0); c += vec3(1.0,0.8,0.55) * (pow(s, 400.0) * 40.0 + pow(s, 10.0) * 0.6); gl_FragColor = vec4(c, 1.0); }';
   const DOME_VERT = 'varying vec3 vD; void main(){ vD = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }';
   function buildSky() {
-    const dome = new T.Mesh(new T.SphereGeometry(1500, 32, 16), new T.ShaderMaterial({ side: T.BackSide, depthWrite: false, fog: false,
-      uniforms: { sunDir: { value: SUN_DIR } }, vertexShader: DOME_VERT, fragmentShader: SKY_FRAG }));
+    const dome = new T.Mesh(new T.SphereGeometry(1500, 32, 16), new T.ShaderMaterial(Object.assign({ side: T.BackSide, depthWrite: false, fog: false, vertexShader: DOME_VERT },
+      post && !phone ? Post.cloudy(renderer, SKY_FRAG, { sunDir: SUN_DIR, lit: [1, 0.88, 0.76], shade: [0.66, 0.6, 0.66], amount: 0.85 }) : { uniforms: { sunDir: { value: SUN_DIR } }, fragmentShader: SKY_FRAG })));
     dome.renderOrder = -1;
     scene.add(dome);
     const pm = new T.PMREMGenerator(renderer), room = new T.Scene();
@@ -167,6 +179,13 @@ const Scene3D = (() => {
   // floodlight masts, a fence, and low buildings on the horizon
   function buildFacility() {
     const g = new T.Group(), M = (c, r = 0.85, m = 0) => new T.MeshStandardMaterial({ color: c, roughness: r, metalness: m });
+    // a wall with a window every 4 x 3.5 m (its roof plain: the texture's corner)
+    const win = canvasTexture(128, 128, (c, w, h) => { c.fillStyle = '#ffffff'; c.fillRect(0, 0, w, h); c.fillStyle = '#c9c9c9'; c.fillRect(24, 28, 80, 72); c.fillStyle = '#39454f'; c.fillRect(30, 34, 68, 58); c.fillStyle = '#5d6b78'; c.fillRect(30, 34, 68, 20); }, [1, 1]);
+    const windowed = (mesh, w, h, d) => {
+      const uv = mesh.geometry.attributes.uv, nw = Math.max(1, Math.round(w / 4)), nd = Math.max(1, Math.round(d / 4)), nh = Math.max(1, Math.round(h / 3.5));
+      for (let i = 0; i < 24; i++) { const roof = i >= 8 && i < 16; uv.setXY(i, roof ? 0 : uv.getX(i) * (i < 8 ? nd : nw), roof ? 0 : uv.getY(i) * nh); }
+      return mesh;
+    };
     const box = (w, h, d, x, y, z, mat, shadow = true) => { const b = new T.Mesh(new T.BoxGeometry(w, h, d), mat); b.position.set(x, y, z); b.castShadow = shadow; b.receiveShadow = true; g.add(b); return b; };
     // the hall: corrugated cladding, a big door, a band of windows, a hazard stripe
     const clad = canvasTexture(256, 256, (c, w, h) => { for (let x = 0; x < w; x += 16) { const gr = c.createLinearGradient(x, 0, x + 16, 0); gr.addColorStop(0, '#9fa7ae'); gr.addColorStop(0.5, '#c9cfd4'); gr.addColorStop(1, '#8f979e'); c.fillStyle = gr; c.fillRect(x, 0, 16, h); } }, [12, 2]);
@@ -179,7 +198,7 @@ const Scene3D = (() => {
     box(60, 0.6, 0.32, 25, 0.3, -70.75, sm, false);
     box(62, 0.8, 20, 25, 14.4, -80, M(0x5d646b, 0.7, 0.3));              // roof edge
     // a second, lower building and a control tower
-    box(26, 8, 14, 20, 4, 58, M(0xb9b2a6), true);
+    windowed(box(26, 8, 14, 20, 4, 58, Object.assign(M(0xb9b2a6), { map: win }), true), 26, 8, 14);
     box(26, 0.5, 4, 20, 8.25, 50.5, M(0x2a3644, 0.2, 0.5), false);
     box(5, 18, 5, -30, 9, 46, M(0xa9a39a), true);
     box(6.2, 2.4, 6.2, -30, 19.2, 46, M(0x22303e, 0.15, 0.6), true);
@@ -201,12 +220,12 @@ const Scene3D = (() => {
     const fenceMat = new T.MeshStandardMaterial({ map: mesh, transparent: true, alphaTest: 0.3, side: T.DoubleSide, roughness: 0.6, metalness: 0.5 });
     const ring = new T.Mesh(new T.CylinderGeometry(R, R, 2.2, 160, 1, true), fenceMat); ring.scale.z = 0.85; ring.position.y = 1.1; g.add(ring);
     // the horizon: low buildings and trees as dark silhouettes in the haze
-    const pal = [0x5f6670, 0x6e675f, 0x56605c, 0x7a7068, 0x4f5862].map((c) => M(c, 0.95)), tree = M(0x3e4a36, 1);
+    const pal = [0x5f6670, 0x6e675f, 0x56605c, 0x7a7068, 0x4f5862].map((c) => Object.assign(M(c, 0.95), { map: win })), tree = M(0x3e4a36, 1);
     for (let k = 0; k < 90; k++) {
       const a = (k / 90) * Math.PI * 2 + 0.03 * Math.sin(k * 7.1), r = 240 + 110 * ((k * 37) % 11) / 11, x = Math.cos(a) * r, z = Math.sin(a) * r;
       if (k % 3 === 0) { const tr = new T.Mesh(new T.SphereGeometry(6 + (k % 5) * 1.5, 10, 8), tree); tr.scale.y = 1.3; tr.position.set(x, 5 + (k % 4), z); g.add(tr); continue; }
       const hgt = 6 + ((k * 53) % 17) * 1.2, w = 16 + ((k * 29) % 13) * 3;
-      box(w, hgt, w * 0.6, x, hgt / 2, z, pal[k % pal.length], false).rotation.y = Math.atan2(z, x);
+      windowed(box(w, hgt, w * 0.6, x, hgt / 2, z, pal[k % pal.length], false), w, hgt, w * 0.6).rotation.y = Math.atan2(z, x);
     }
     scene.add(g);
   }
@@ -219,11 +238,25 @@ const Scene3D = (() => {
     handle.castShadow = true;
     scene.add(handle);
   }
+  // the approach lane: dark asphalt, the wheels' two worn tracks and a painted line down each side
+  let laneTex = null;
+  function laneTexture() {
+    return laneTex || (laneTex = canvasTexture(1024, 512, (c, w, h) => {
+      let a = 5; const rnd = () => (a = (a * 16807) % 2147483647) / 2147483647;
+      c.fillStyle = '#4d4e51'; c.fillRect(0, 0, w, h);
+      for (let k = 0; k < 26000; k++) { const v = 45 + rnd() * 75; c.fillStyle = `rgba(${v},${v},${v + 3},${0.2 + rnd() * 0.3})`; c.fillRect(rnd() * w, rnd() * h, 1 + rnd() * 2, 1 + rnd() * 2); }
+      for (const y of [0.28, 0.72]) for (let k = 0; k < 14; k++) { c.fillStyle = `rgba(22,22,24,${0.05 + rnd() * 0.05})`; c.fillRect(0, h * y - 34 + rnd() * 26, w, 14 + rnd() * 22); }
+      c.fillStyle = 'rgba(232,230,222,0.85)'; c.fillRect(0, 10, w, 14); c.fillRect(0, h - 24, w, 14);
+    }, [1, 1]));
+  }
   function setPath(angle, distance, visible) {
+    pathGroup.traverse((o) => { if (o.isMesh) { o.geometry.dispose(); o.material.dispose(); } });
     pathGroup.clear();
     pathGroup.visible = visible; handle.visible = visible;
     const len = distance + 12;
-    const lane = new T.Mesh(new T.PlaneGeometry(len, 3.6), new T.MeshStandardMaterial({ color: 0x7c8088, roughness: 0.9 }));
+    const lg = new T.PlaneGeometry(len, 3.6), uv = lg.attributes.uv;
+    for (let i = 0; i < uv.count; i++) uv.setX(i, uv.getX(i) * len / 7.2);   // the texture covers 7.2 x 3.6 m
+    const lane = new T.Mesh(lg, new T.MeshStandardMaterial({ map: laneTexture(), roughness: 0.85 }));
     lane.rotation.x = -Math.PI / 2; lane.position.set(-len / 2, 0.02, 0); lane.receiveShadow = true;
     pathGroup.add(lane);
     const dashMat = new T.MeshBasicMaterial({ color: 0xf0e442 });
@@ -399,15 +432,7 @@ const Scene3D = (() => {
       }
     });
   }
-  function twoBone(s, target, a, b, pole) {
-    const d = V().subVectors(target, s), dist = Math.min(d.length(), a + b - 1e-3);
-    d.normalize();
-    const hand = s.clone().addScaledVector(d, dist);
-    const x = (a * a - b * b + dist * dist) / (2 * dist), h = Math.sqrt(Math.max(0, a * a - x * x));
-    const bend = pole.clone().addScaledVector(d, -pole.dot(d)).normalize();
-    const elbow = s.clone().addScaledVector(d, x).addScaledVector(bend, h);
-    return { elbow, hand };
-  }
+
   const INJ_BASE = new T.Color(0xe2b33a);
   function injuryColor(r, out) {
     if (r < 0.5) return out.set(0x7fa6c9).lerp(new T.Color(0xf0e442), r / 0.5);
@@ -480,7 +505,7 @@ const Scene3D = (() => {
       bodyRest = Float32Array.from(pos.array);
       embIdx = new Int32Array(8 * n); embW = new Float32Array(8 * n);
       for (let i = 0; i < n; i++) embed(bodyRest[3 * i], bodyRest[3 * i + 1], bodyRest[3 * i + 2], embIdx, embW, 8 * i);
-      bodyMat = new T.MeshStandardMaterial({ vertexColors: true, roughness: 0.38, metalness: 0.3 });
+      bodyMat = new T.MeshPhysicalMaterial({ vertexColors: true, roughness: 0.42, metalness: 0.35, clearcoat: 1, clearcoatRoughness: 0.08 });
       // crumple folds and damaged paint where the metal yielded (the same shading as the imported cars)
       g.setAttribute('aRest', new T.BufferAttribute(Float32Array.from(bodyRest), 3));
       g.setAttribute('aStrain', new T.BufferAttribute(new Float32Array(n), 1));
@@ -627,13 +652,21 @@ const Scene3D = (() => {
       const seatMat = std(0x30353d, 0.9);
       const cushion = new T.Mesh(new T.BoxGeometry(0.52, 0.12, 0.54), seatMat); cushion.position.copy(local(0.02, -0.12));
       const th = 22 * Math.PI / 180, dir = [-Math.sin(th), Math.cos(th)], nrm = [Math.cos(th), Math.sin(th)];
-      const back = new T.Mesh(new T.BoxGeometry(0.12, 0.8, 0.52), seatMat);
-      back.position.copy(local(dir[0] * 0.38 - nrm[0] * 0.17, dir[1] * 0.38 - nrm[1] * 0.17)); back.rotation.z = th;
+      // the seat back and head restraint, shorter where an imported car's roof slopes down behind the head
+      let ru = 0.86;
+      if (spec.interior) {
+        const u = HP[0] - 0.5 - spec.xMin, top = Math.max(...spec.profile.map(([a, h]) => (Math.abs(a - u) < 0.11 ? h : 0)));
+        ru = Math.min(ru, (top - HP[1] - 0.12 - 0.07) / dir[1]);   // (0.12: the roof's crown and lining; 0.07: the restraint's top corner)
+      }
+      const bl = ru - 0.06, bm = bl / 2 - 0.02;
+      const back = new T.Mesh(new T.BoxGeometry(0.12, bl, 0.52), seatMat);
+      back.position.copy(local(dir[0] * bm - nrm[0] * 0.17, dir[1] * bm - nrm[1] * 0.17)); back.rotation.z = th;
       const rest = new T.Mesh(new T.BoxGeometry(0.1, 0.22, 0.28), seatMat);
-      rest.position.copy(local(dir[0] * 0.86 - nrm[0] * 0.14, dir[1] * 0.86 - nrm[1] * 0.14)); rest.rotation.z = th;
-      // dash: the lab car's, or tucked under the windshield base of an imported car
-      const dash = new T.Mesh(new T.BoxGeometry(0.55, 0.24, 1.5), std(0x25292f, 0.8));
-      dash.position.copy(spec.interior ? local(I.wsA[0] - 0.36, I.wsA[1] - 0.16) : local(0.97, 0.32)).setZ(0);
+      rest.position.copy(local(dir[0] * ru - nrm[0] * 0.14, dir[1] * ru - nrm[1] * 0.14)); rest.rotation.z = th;
+      // dash: the lab car's, or in an imported car from the knee bolster to under the windshield's base
+      const dashL = spec.interior ? Math.max(0.25, I.wsA[0] - 0.085 - I.kneeX) : 0.55;
+      const dash = new T.Mesh(new T.BoxGeometry(dashL, 0.24, 1.5), std(0x25292f, 0.8));
+      dash.position.copy(spec.interior ? local(I.kneeX + dashL / 2, I.wsA[1] - 0.16) : local(0.97, 0.32)).setZ(0);
       const floor = new T.Mesh(new T.BoxGeometry(2.4, 0.03, 1.6), std(0x1d2024, 0.95)); floor.position.copy(local(-0.05, -0.30)).setZ(0);
       const colN = V(I.col[0], I.col[1], 0).normalize();
       steering = new T.Group();
@@ -678,7 +711,7 @@ const Scene3D = (() => {
     }
     /* pose: { p3: [x, y, z] of the dummy's 15 particles in the H-point frame (occupant.js), bagR,
      *         hub: [dx, dy, dz] the steering wheel hub's move and col: the column's direction (both
-     *         optional: column intrusion), belt, curtain, injury: { head, neck, chest } ratios or null } */
+     *         optional: column intrusion), arms: elbows and hands (optional: otherwise they hold the wheel), belt, curtain, injury: { head, neck, chest } ratios or null } */
     const restQ = (() => {   // each segment's rest orientation, to turn its mesh from
       const R = OC.restPose(), f = segFrames(R);
       return { pelvis: f.pelvis.clone().invert(), torso: f.torso.clone().invert() };
@@ -727,12 +760,11 @@ const Scene3D = (() => {
       placeSeg(column, hub, hub.clone().addScaledVector(col, -0.42), 0.42);
       bag.position.copy(hub).addScaledVector(col, I.bagOffset);
       bag.quaternion.setFromUnitVectors(V(1, 0, 0), col);
-      // arms reach for the rim
-      const rimUp = V(0, 1, 0).addScaledVector(col, -col.y).normalize(), across = V().crossVectors(col, rimUp).normalize();
+      // arms: from the occupant model, or holding the wheel
+      const A = p.arms || OC.armsRest(P, [I.hub[0] + (p.hub ? p.hub[0] : 0), I.hub[1] + (p.hub ? p.hub[1] : 0), p.hub ? p.hub[2] : 0], [col.x, col.y, col.z]);
       for (const [s, sz] of [['L', -1], ['R', 1]]) {
-        const sh = L(sz < 0 ? PT.SHL : PT.SHR);
-        const target = hub.clone().addScaledVector(rimUp, 0.11).addScaledVector(col, 0.04).addScaledVector(across, sz * 0.16);
-        const { elbow, hand } = twoBone(sh, target, 0.29, 0.29, V(0, -1, sz * 0.8));
+        const sh = L(sz < 0 ? PT.SHL : PT.SHR), o = sz < 0 ? 0 : 6;
+        const elbow = local(A[o], A[o + 1], A[o + 2]), hand = local(A[o + 3], A[o + 4], A[o + 5]);
         placeSeg(dummy['upper' + s], sh, elbow, 0.24); placeSeg(dummy['fore' + s], elbow, hand, 0.24);
         dummy['hand' + s].position.copy(hand);
         // legs, from the dummy's hips, knees and ankles
@@ -882,7 +914,10 @@ const Scene3D = (() => {
       HP = sp.hPoint; I = OC.interiorFor(sp.interior);
       let next = null;
       if (key !== 'lab') {
-        if (!importedCache[key]) importedCache[key] = CarModels.create(key, sp, P.buildCar(sp.massKg, 'standard', sp), renderer);
+        // (its shaders made side by side before it's shown: at its first drawing they would hold up the page one by one)
+        if (!importedCache[key]) importedCache[key] = CarModels.create(key, sp, P.buildCar(sp.massKg, 'standard', sp), renderer)
+          .then(async (m) => { await renderer.compileAsync(m.group, camera, scene); return m; })
+          .catch((e) => { delete importedCache[key]; throw e; });   // so the next choice tries again
         next = await importedCache[key];
         if (spec !== sp) return;          // switched again while loading
       }
@@ -1015,74 +1050,6 @@ const Scene3D = (() => {
     camera.position.add(shk.off); camera.rotateZ(shk.roll);
     return true;
   }
-  // Bloom: a glow around fire, embers and hot sparks. Their glow twins (layer 3) are drawn into a
-  // half-size buffer over the solid scene drawn in black, so the car and barrier hide what is behind
-  // them; that is blurred down a chain of ever smaller buffers and back up (dual-filter blur) and
-  // added on top of the frame. Runs only while something glows.
-  let bloom = null;
-  function buildBloom() {
-    const VS = 'varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }';
-    const mat = (fs, additive) => new T.ShaderMaterial({ vertexShader: VS, fragmentShader: fs, depthTest: false, depthWrite: false,
-      uniforms: { src: { value: null }, texel: { value: new T.Vector2() }, strength: { value: 1 } }, blending: additive ? T.AdditiveBlending : T.NoBlending, transparent: !!additive });
-    const DOWN = `uniform sampler2D src; uniform vec2 texel; varying vec2 vUv;
-      void main() { gl_FragColor = (4.0 * texture2D(src, vUv) + texture2D(src, vUv - texel) + texture2D(src, vUv + texel)
-        + texture2D(src, vUv + vec2(texel.x, -texel.y)) + texture2D(src, vUv - vec2(texel.x, -texel.y))) / 8.0; }`;
-    const UP = `uniform sampler2D src; uniform vec2 texel; uniform float strength; varying vec2 vUv;
-      void main() { vec2 t = texel;
-        vec4 s = texture2D(src, vUv + vec2(-2.0 * t.x, 0.0)) + texture2D(src, vUv + vec2(2.0 * t.x, 0.0)) + texture2D(src, vUv + vec2(0.0, 2.0 * t.y)) + texture2D(src, vUv + vec2(0.0, -2.0 * t.y))
-          + 2.0 * (texture2D(src, vUv + vec2(-t.x, t.y)) + texture2D(src, vUv + t) + texture2D(src, vUv + vec2(t.x, -t.y)) + texture2D(src, vUv - t));
-        gl_FragColor = vec4(s.rgb / 12.0 * strength, 1.0); }`;
-    const quad = new T.Mesh(new T.PlaneGeometry(2, 2));
-    quad.frustumCulled = false;
-    return { quad, cam: new T.OrthographicCamera(-1, 1, 1, -1, 0, 1), down: mat(DOWN), up: mat(UP, true), black: new T.MeshBasicMaterial({ color: 0x000000 }),
-      glow: null, levels: [], w: 0, h: 0, swap: [] };
-  }
-  function bloomPass(B, m, src, dst) {
-    m.uniforms.src.value = src.texture; m.uniforms.texel.value.set(1 / src.width, 1 / src.height);
-    B.quad.material = m;
-    renderer.setRenderTarget(dst);
-    renderer.render(B.quad, B.cam);
-  }
-  function renderBloom(w, h) {
-    if (!scene.children.some(o => o.visible && o.layers.mask === 8)) return;
-    const B = bloom || (bloom = buildBloom()), pr = renderer.getPixelRatio();
-    const W = Math.max(8, Math.round(w * pr / 2)), H = Math.max(8, Math.round(h * pr / 2));
-    if (W !== B.w || H !== B.h) {
-      if (B.glow) { B.glow.dispose(); B.levels.forEach(L => L.dispose()); }
-      B.glow = new T.WebGLRenderTarget(W, H, { type: T.HalfFloatType });
-      B.levels = [];
-      for (let lw = W >> 1, lh = H >> 1; lw >= 8 && lh >= 8 && B.levels.length < 5; lw >>= 1, lh >>= 1) B.levels.push(new T.WebGLRenderTarget(lw, lh, { type: T.HalfFloatType, depthBuffer: false }));
-      B.w = W; B.h = H;
-    }
-    const autoClear = renderer.autoClear, shadows = renderer.shadowMap.autoUpdate, mask = camera.layers.mask, bg = scene.background, fog = scene.fog;
-    const clear = renderer.getClearColor(new T.Color()), clearA = renderer.getClearAlpha();
-    renderer.autoClear = false; renderer.shadowMap.autoUpdate = false;
-    renderer.setRenderTarget(B.glow); renderer.setClearColor(0x000000, 1); renderer.clear();
-    // the solid scene in black (car bodies in a black that deforms with them; overlays left out)
-    scene.background = null; scene.fog = null;
-    camera.layers.set(0); camera.layers.enable(1);
-    const sw = B.swap; sw.length = 0;
-    scene.traverseVisible(o => {
-      if (!o.isMesh && !o.isLine) return;
-      if (o.material.transparent && !o.material.depthWrite) { sw.push(o, null); o.visible = false; return; }
-      sw.push(o, o.material); o.material = o.userData.blackMat || B.black;
-    });
-    renderer.render(scene, camera);
-    for (let i = 0; i < sw.length; i += 2) { if (sw[i + 1]) sw[i].material = sw[i + 1]; else sw[i].visible = true; }
-    // what glows, hidden where the scene is in front of it
-    camera.layers.set(3);
-    renderer.render(scene, camera);
-    camera.layers.mask = mask; scene.background = bg; scene.fog = fog;
-    // blur down, then back up adding each level, then add onto the frame
-    let src = B.glow;
-    for (const L of B.levels) { bloomPass(B, B.down, src, L); src = L; }
-    B.up.uniforms.strength.value = 1;
-    for (let i = B.levels.length - 1; i > 0; i--) bloomPass(B, B.up, B.levels[i], B.levels[i - 1]);
-    B.up.uniforms.strength.value = 1.1;
-    renderer.setViewport(0, 0, w, h);
-    bloomPass(B, B.up, B.levels[0], null);
-    renderer.setClearColor(clear, clearA); renderer.autoClear = autoClear; renderer.shadowMap.autoUpdate = shadows;
-  }
   function render(dt, showPip, bottomInset) {
     updateCamera(dt);
     const shaking = applyShake(dt);
@@ -1099,8 +1066,9 @@ const Scene3D = (() => {
     particles.setScale(pr * h / (2 * Math.tan(camera.fov * Math.PI / 360)));
     renderer.setScissorTest(false);
     renderer.setViewport(0, 0, w, h);
-    renderer.render(scene, camera);
-    renderBloom(w, h);
+    // the finishing pass (post.js); a phone gets it only while something glows (a fire, sparks)
+    if (post && (fixedSize || (quality.glow && (!phone || scene.children.some(o => o.visible && o.layers.mask === 8))))) post.draw(scene, camera, { rich: fixedSize ? true : quality.rich && !phone });
+    else renderer.render(scene, camera);
     if (shaking) { camera.rotateZ(-shk.roll); camera.position.sub(shk.off); }
     pipRect = null;
     if (showPip && camMode !== 'onboard') {
@@ -1117,7 +1085,7 @@ const Scene3D = (() => {
   }
 
   return {
-    init, resize, setFixedSize, render, setPath, setBarrier, setBricks, resetBricks,
+    init, resize, setFixedSize, setQuality, render, setPath, setBarrier, setBricks, resetBricks,
     setCarRigid: (...a) => main.setCarRigid(...a), setCarDeformed: (...a) => main.setCarDeformed(...a), setCabinFrame: (...a) => main.setCabinFrame(...a),
     setVehicle: (key) => main.setVehicle(key),
     setDestruction: (r) => main.setDestruction(r), updateDestruction: (...a) => main.updateDestruction(...a), setHeadStrikes: (l) => main.setHeadStrikes(l),

@@ -1,6 +1,7 @@
 /* Builds the single-file pages, so they work in any viewer, including ones that can't load sibling
  * files (preview panes, or a file copied on its own):
- *   Simulator.html             index.html with the stylesheet and every local script embedded
+ *   Simulator.html             index.html with the stylesheet and every local script embedded (the Lexus and the
+ *                              Mustang; the garage's other cars would add 4 MB, so they load from models/)
  *   Race.html                  game.html (the Race game) the same way, with its photo textures
  *   Destruction.html           junction.html (the Destruction mode) the same way
  *                              (three.js still comes from the CDN for these, so they need an internet

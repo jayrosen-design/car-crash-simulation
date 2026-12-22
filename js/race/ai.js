@@ -48,13 +48,13 @@ const RaceAI = (() => {
       const body = world.add(car, { kind: 'traffic', kinematic: true });
       const t = { body, key, lane, dir: lane > 0 ? 1 : -1, s, v, v0: (13 + R() * 6) * (opts.speedScale || 1), paint: PALETTE[Math.floor(R() * PALETTE.length)], free: 0 };
       body.traffic = t;
-      place(t);
+      place(t, 0);
       cars.push(t);
       return t;
     }
-    function place(t) {
+    function place(t, dt) {
       const p = level.poseAt(t.s, t.lane), h = t.dir > 0 ? p.h : p.h + Math.PI;
-      t.body.car.setKinematic(p.x, p.z, h, t.v, t.dir * t.v * p.k);
+      t.body.car.setKinematic(p.x, p.z, h, t.v, t.dir * t.v * p.k, dt);
     }
     // lane occupancy: who is ahead of t in its lane (traffic, and racers in the lane)
     function leaderGap(t, racers) {
@@ -89,7 +89,7 @@ const RaceAI = (() => {
         acc = Math.max(-9, acc);
         t.v = Math.max(0, t.v + acc * dt);
         t.s = ((t.s + t.dir * t.v * dt) % L + L) % L;
-        place(t);
+        place(t, dt);
       }
       // keep the lanes filled around the focus
       for (const lane of level.lanes) {
@@ -123,6 +123,23 @@ const RaceAI = (() => {
     return { cars, step, clearAhead, remove: (t) => { const i = cars.indexOf(t); if (i >= 0) remove(i); } };
   }
 
+  // ---------------------------------------------------------------- progress
+  // A car's progress (the player's and the rivals'): its lap and dist, the metres from the start line
+  // this lap (negative on the grid, behind the line), so laps x length + dist puts the cars in order.
+  const progressAt = (level, s) => ({ i: -1, s, prevS: s, lap: 1, dist: level.wrapDiff(s, level.start.s), done: false, time: 0 });
+  // the car drove on to circuit distance s: true when that completes a lap (past the line, having been
+  // round the rest of the loop). A car put back on the road past the line completes it too.
+  function advance(level, pr, s) {
+    const ds = level.wrapDiff(s, pr.prevS), rel = level.wrapDiff(s, level.start.s);
+    if (Math.abs(ds) <= 50) pr.dist += ds;   // (further in one step is a jump, not progress)
+    pr.prevS = s;
+    if (!(rel >= 0 && rel < 120 && pr.dist > level.length * 0.8)) return false;
+    pr.dist = rel;
+    return true;
+  }
+  // the car was put down at circuit distance s, ahead of or behind where it was: that counts
+  function moveTo(level, pr, s) { pr.dist += level.wrapDiff(s, pr.prevS); pr.prevS = s; }
+
   // ---------------------------------------------------------------- rivals
   function createRivals(level, world, opts) {
     const R = CrashLevel.rng(opts.seed || 7), L = level.length;
@@ -133,7 +150,7 @@ const RaceAI = (() => {
       car.place(g.x, g.z, g.h, 0);
       const body = world.add(car, { kind: 'rival' });
       const r = { body, key: g.key, name: g.name, paint: g.paint, skill: g.skill, lane: g.lane, l: g.lane, laneT: g.lane, boost: 0.4, boosting: false,
-        stuck: 0, wreck: 0, prog: { i: -1, s: g.s, prevS: g.s, lap: 1, dist: 0, done: false, time: 0 },
+        stuck: 0, wreck: 0, prog: progressAt(level, g.s),
         aggr: g.aggr || 0, att: { state: 'idle', t: 0, target: null } };   // aggression 0..1 and the attack in hand
       body.rival = r;
       rivals.push(r);
@@ -145,7 +162,7 @@ const RaceAI = (() => {
       const add = (b, s, l) => { const d = level.wrapDiff(s, f.s); if (d < -8 || d > 260) return; const h = level.poseAt(s, 0).h; out.push({ d, l, va: b.car.vx * Math.cos(h) + b.car.vz * Math.sin(h) }); };
       for (const t of ctx.traffic.cars) add(t.body, t.s, t.body.kinematic ? t.lane : (t.l !== undefined ? t.l : t.lane));
       for (const o of rivals) if (o !== r && o.body.track && !o.body.ghost) add(o.body, o.body.track.s, o.body.track.l);
-      if (ctx.player && ctx.player.track && !ctx.player.ghost && !ctx.player.frozen) add(ctx.player, ctx.player.track.s, ctx.player.track.l);
+      if (ctx.player && ctx.player !== r.body && ctx.player.track && !ctx.player.ghost && !ctx.player.frozen) add(ctx.player, ctx.player.track.s, ctx.player.track.l);
       return out;
     }
     // Attacks, after Burnout 3's aggression: when the game allows it (ctx.attack(r)), an aggressive
@@ -219,7 +236,7 @@ const RaceAI = (() => {
       const car = r.body.car, p = car.pose, f = level.nearest(p.x, p.z, r.prog.i);
       r.prog.i = f.i;
       r.body.track = f;
-      if (r.wreck > 0) return { brake: 0.6, handbrake: 1 };
+      if (r.wreck > 0) return { brake: 0.5, handbrake: 1 };   // (over half would engage reverse once it stops)
       // shunted hard: control lost for a moment (the rear lets go), as in Burnout
       if (r.stagger > 0) { r.stagger -= dt; return { throttle: 0.3, steer: r.kick || 0, handbrake: r.stagger > 0.35 ? 1 : 0 }; }
       const v = car.speed, fwd = car.forward;
@@ -306,12 +323,8 @@ const RaceAI = (() => {
     function track(r, t, laps) {
       const pr = r.prog, f = r.body.track;
       if (!f || pr.done) return;
-      let ds = level.wrapDiff(f.s, pr.prevS);
-      if (Math.abs(ds) > 50) ds = 0;
-      pr.dist += ds; pr.prevS = f.s;
-      const rel = level.wrapDiff(f.s, level.start.s);
-      if (ds > 0 && rel >= 0 && rel < ds + 0.01 && pr.dist > L * 0.8) {
-        pr.lap++; pr.dist = 0;
+      if (advance(level, pr, f.s)) {
+        pr.lap++;
         if (pr.lap > laps) { pr.done = true; pr.time = t; }
       }
     }
@@ -321,7 +334,7 @@ const RaceAI = (() => {
       r.body.car.place(p.x, p.z, p.h, 12);
       r.body.ghost = 2; r.body.wrecked = false; r.wreck = 0; r.stuck = 0; r.l = r.laneT = r.lane;
       if (r.att) standDown(r, false);
-      r.prog.prevS = s;
+      moveTo(level, r.prog, s);
     }
     // drive another body the same way (the player's car once the player has finished)
     function adopt(body, lane, skill) {
@@ -348,6 +361,6 @@ const RaceAI = (() => {
     return null;
   }
 
-  return { createTraffic, createRivals, speedProfile, nearMiss, NEAR_GAP, PALETTE };
+  return { createTraffic, createRivals, progressAt, advance, moveTo, speedProfile, nearMiss, NEAR_GAP, PALETTE };
 })();
 if (typeof module === 'object' && module.exports) module.exports = RaceAI;

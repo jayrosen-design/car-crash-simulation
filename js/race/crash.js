@@ -10,10 +10,10 @@
  *
  * On the GPU (cfg.solver 'gpu', after useGPU(a device from CrashGPU.init())): the lattice steps run on
  * the graphics card (WebGPU compute, gpu-lattice.js) from the page, and the frames come back as they
- * are done. Parts don't come off there. If the GPU can't take a crash, it runs on the CPU as usual.
+ * are done. If the GPU can't take a crash, it runs on the CPU as usual.
  *
  * start(cfg): cfg = { units: [{ key, massKg, pose, velocity, yawRate, (in the air: lift, vy, pitch, roll) }], world: { boxes, cyls },
- *   duration, damage } -> a crash: { F (frames so far), debris, glass, events, T0, t, done, result,
+ *   duration, damage } (unitOf and groundAround make the units and the world's ground) -> a crash: { F (frames so far), debris, glass, events, T0, t, done, result,
  *   unitView(u) }. No race logic here: the Destruction mode can use it as it is.
  */
 const RaceCrash = (() => {
@@ -38,12 +38,43 @@ const RaceCrash = (() => {
       const texts = await Promise.all(SOURCES().map(sourceOf));
       const body = texts.join('\n;\n') + '\n;(' + workerMain.toString() + ')();';
       workerUrl = URL.createObjectURL(new Blob([body], { type: 'text/javascript' }));
-      spare = new Worker(workerUrl);
+      spare = warm();
       mode = 'worker';
     } catch (e) {
       mode = 'main';   // e.g. a file opened from disk in the development page: run on the main thread
     }
     return mode;
+  }
+
+  // a worker that can't start (a script it can't load or run) is noticed before it is needed
+  function warm() { const w = new Worker(workerUrl); w.onerror = (e) => { e.preventDefault(); w.failed = true; }; return w; }
+
+  // ---------------------------------------------------------------- the ground
+  // The ground round a crash at (x, z) of cars moving at (vx, vz), for cfg.world.ground (physics.js
+  // groundHeight): heights above y0, over 80 m square and further along the way they are going. null
+  // where it is level at y0 all round.
+  function groundAround(level, x, z, vx, vz, y0) {
+    const step = 0.5, N = 161, x0 = x + 0.5 * vx - step * (N - 1) / 2, z0 = z + 0.5 * vz - step * (N - 1) / 2, h = new Float32Array(N * N), g = {};
+    let level0 = true;
+    for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+      const d = level.groundAt(x0 + i * step, z0 + j * step, g).h - y0;
+      if (Math.abs(d) > 0.002) { h[j * N + i] = d; level0 = false; }
+    }
+    return level0 ? null : { x0, z0, step, nx: N, nz: N, h };
+  }
+  // a car (vehicle.js) as a unit of the crash: on a slope, or in the air (off a ramp or a crest), with
+  // its height over y0, its vertical speed and its attitude
+  function unitOf(c, y0, ground) {
+    const u = { key: c.key, massKg: c.m, pose: c.pose, velocity: c.originVelocity(), yawRate: c.yaw };
+    let slope = false, vy = c.vy;
+    if (ground) {
+      const at = (x, z) => CrashPhysics.groundHeight(ground, x, z), gx = at(c.x + 0.5, c.z) - at(c.x - 0.5, c.z), gz = at(c.x, c.z + 0.5) - at(c.x, c.z - 0.5);
+      slope = Math.hypot(gx, gz) > 0.002;
+      if (slope && !c.air) vy = gx * c.vx + gz * c.vz;
+    }
+    if (slope && !c.air) Object.assign(u, { lift: c.y - y0, vy, pitch: c.gPitch, roll: c.gRoll });   // (its wheels on the ground, not the body's lean)
+    else if (c.air || c.y - y0 > 0.05) Object.assign(u, { lift: c.y - y0, vy, pitch: c.pitch + c.gPitch, roll: c.roll + c.gRoll });
+    return u;
   }
 
   // ---------------------------------------------------------------- inside the worker
@@ -119,35 +150,42 @@ const RaceCrash = (() => {
     }
     // the GPU if asked for and it can take this crash; else the worker (a warm one if there is one),
     // else the main thread
-    let worker = null, sim = null;
+    let worker = null, sim = null, mSent = 0, mDebris = 0, mEvents = 0, since = -1;
+    const onPage = (gpu) => CrashPhysics.createImpactSim({ barrier: 'world', world: cfg.world, duration: cfg.duration, minDuration: cfg.minDuration || 0.3, gpu,
+      vehicles: cfg.units.map(u => ({ vehicle: CrashVehicles.get(u.key), massKg: u.massKg, stiffness: 'standard', damage: cfg.damage || 'realistic', pose: u.pose, velocity: u.velocity, yawRate: u.yawRate, lift: u.lift, vy: u.vy, pitch: u.pitch, roll: u.roll })) });
+    // the worker or the GPU stopped: the page solves the crash from the start, and adds what is after
+    // the last frame that came through
+    function fallBack(why) {
+      console.warn('the crash solver stopped, solving on the page:', why);
+      if (worker) { worker.terminate(); worker = null; }
+      const F = crash.F;
+      sim = onPage(null); crash.mode = 'main';
+      mSent = F.t.length; mDebris = crash.debris.length; mEvents = 0; since = mSent ? F.t[mSent - 1] : -1;
+    }
     if (cfg.solver === 'gpu' && gpuDev) {
-      const V = CrashVehicles;
-      const s = CrashPhysics.createImpactSim({ barrier: 'world', world: cfg.world, duration: cfg.duration, minDuration: cfg.minDuration || 0.3, gpu: gpuDev,
-        vehicles: cfg.units.map(u => ({ vehicle: V.get(u.key), massKg: u.massKg, stiffness: 'standard', damage: cfg.damage || 'realistic', pose: u.pose, velocity: u.velocity, yawRate: u.yawRate, lift: u.lift, vy: u.vy, pitch: u.pitch, roll: u.roll })) });
+      const s = onPage(gpuDev);
       if (s.gpu) { sim = s; crash.mode = 'gpu'; }
       else crash.gpuFallback = s.gpuFallback;
     }
+    if (mode === 'worker' && spare.failed) mode = 'main';
     if (sim) { /* on the GPU */ }
     else if (mode === 'worker') {
-      worker = spare || new Worker(workerUrl);
-      spare = new Worker(workerUrl);   // warm up the next one
+      worker = spare;
+      spare = warm();   // the next one
       worker.onmessage = (e) => receive(e.data);
+      worker.onerror = (e) => { e.preventDefault(); if (!crash.done) fallBack(e.message); };
       worker.postMessage({ type: 'run', cfg });
-    } else {
-      const V = CrashVehicles;
-      sim = CrashPhysics.createImpactSim({ barrier: 'world', world: cfg.world, duration: cfg.duration, minDuration: cfg.minDuration || 0.3,
-        vehicles: cfg.units.map(u => ({ vehicle: V.get(u.key), massKg: u.massKg, stiffness: 'standard', damage: cfg.damage || 'realistic', pose: u.pose, velocity: u.velocity, yawRate: u.yawRate, lift: u.lift, vy: u.vy, pitch: u.pitch, roll: u.roll })) });
-      crash.mode = 'main';
-    }
-    let mSent = 0, mDebris = 0, mEvents = 0;
+    } else { sim = onPage(null); crash.mode = 'main'; }
     function take() {
+      if (sim.done && sim.error && crash.mode === 'gpu') { fallBack(sim.error.message); return; }
+      if (sim.frames.t.length < mSent && !sim.done) return;   // (catching up)
       const F = sim.frames, frames = [];
       for (let k = mSent; k < F.t.length; k++) frames.push({ t: F.t[k], pos: F.pos[k], strain: F.strain[k], bricks: F.bricks[k], axes: F.axes[k], unitAxes: F.unitAxes ? F.unitAxes.map(a => a[k]) : null, energy: F.energy[k] });
       mSent = F.t.length;
       const debris = sim.debris.slice(mDebris); mDebris = sim.debris.length;
-      const events = sim.events.slice(mEvents); mEvents = sim.events.length;
-      const g = sim.scanGlass(sim.done);
-      receive({ type: 'frames', t: sim.t, T0: sim.T0, frames, debris, events, glass: g.glass, glassEvents: g.events });
+      const events = sim.events.slice(mEvents).filter(e => e.t > since); mEvents = sim.events.length;
+      const g = sim.scanGlass(sim.done), fresh = g.glass.map(p => !crash.glass.some(q => q.unit === p.unit && q.name === p.name));
+      receive({ type: 'frames', t: sim.t, T0: sim.T0, frames, debris, events, glass: g.glass.filter((p, i) => fresh[i]), glassEvents: g.events.filter((e, i) => fresh[i]) });
       if (sim.done) { const r = sim.finalize(); receive({ type: 'done', result: r }); sim = null; }
     }
 
@@ -156,7 +194,7 @@ const RaceCrash = (() => {
     // The arrays grow as frames arrive.
     function unitView(u) {
       if (crash.views[u]) return crash.views[u];
-      const v = { u, off: crash.offs[u], n: counts[u], barrier: 'world', frames: { t: crash.F.t, pos: [], strain: [], bricks: crash.F.bricks, axes: crash.F.unitAxes[u] }, debris: [], glass: [], nd: 0, ng: 0 };
+      const v = { u, off: crash.offs[u], n: counts[u], barrier: 'world', ground: (cfg.world && cfg.world.ground) || null, frames: { t: crash.F.t, pos: [], strain: [], bricks: crash.F.bricks, axes: crash.F.unitAxes[u] }, debris: [], glass: [], nd: 0, ng: 0 };
       crash.views[u] = v;
       grow(v);
       return v;
@@ -184,8 +222,8 @@ const RaceCrash = (() => {
     const label = () => {
       if (!button) return;
       button.innerHTML = want !== 'gpu' ? 'Crash physics: <b>CPU</b>' : status === 'ready' ? 'Crash physics: <b>WebGPU</b>' : status === 'failed' ? 'WebGPU unavailable: <b>CPU</b>' : 'Crash physics: <b>WebGPU</b>…';
-      button.title = want !== 'gpu' ? 'The crash solver runs on the CPU, in the background: parts come off. Click for WebGPU.'
-        : status === 'failed' ? reason : 'The crash lattice is solved on the graphics card (WebGPU compute); parts don\'t come off. Click for the CPU.';
+      button.title = want !== 'gpu' ? 'The crash solver runs on the CPU, in the background. Click for WebGPU.'
+        : status === 'failed' ? reason : 'The crash lattice is solved on the graphics card (WebGPU compute). Click for the CPU.';
       button.classList.toggle('on', want === 'gpu' && status === 'ready');
     };
     async function arm() {
@@ -193,7 +231,11 @@ const RaceCrash = (() => {
         if (!window.CrashGPU) { status = 'failed'; reason = 'the WebGPU solver is not loaded'; }
         else {
           status = 'starting'; label();
-          try { useGPU(await CrashGPU.init()); status = 'ready'; } catch (e) { status = 'failed'; reason = e.message; useGPU(null); }
+          try {
+            const g = await CrashGPU.init();
+            useGPU(g); status = 'ready';
+            g.device.lost.then(() => { useGPU(null); status = 'failed'; reason = 'The graphics card was reset. Click for the CPU, then again to try WebGPU.'; label(); });
+          } catch (e) { status = 'failed'; reason = e.message; useGPU(null); }
         }
       }
       label();
@@ -203,5 +245,6 @@ const RaceCrash = (() => {
     return { get solver() { return want === 'gpu' && status === 'ready' ? 'gpu' : 'cpu'; }, get status() { return status; } };
   }
 
-  return { prepare, start, useGPU, solverChoice, get mode() { return mode; }, get gpu() { return gpuDev; } };
+  return { prepare, start, groundAround, unitOf, useGPU, solverChoice, get mode() { return mode; }, get gpu() { return gpuDev; } };
 })();
+if (typeof module === 'object' && module.exports) module.exports = RaceCrash;

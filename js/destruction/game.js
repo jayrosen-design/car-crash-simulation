@@ -48,6 +48,7 @@ const DestructionGame = (() => {
   const TOUCH = q.get('touch') === '1' || (q.get('touch') !== '0' && window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
   if (TOUCH) document.body.classList.add('touch');
   const R = RaceRender.create({ level, container: $('#view'), pixelRatio: TOUCH ? 1 : 1.5, shadowSize: TOUCH ? 1024 : 2048, look: level.look === 'dusk' ? DestructionLook.DUSK : level.look === 'night' ? RaceRender.NIGHT : {}, propParts });
+  const quality = Quality.create({ apply: R.setQuality, button: $('#btn-quality') });   // the picture gets simpler if the frame rate drops
   const world = RaceWorld.create(level);
   const props = RaceProps.create(level);
   // the garage's road cars this page loaded (the traffic drives the Lexus and Mustang)
@@ -104,7 +105,7 @@ const DestructionGame = (() => {
   // starts in its signature paint (the Lexus and Mustang in red) and keeps the paint picked for it.
   for (const v of CrashGarage.LIST) if (v.paint) PAINTS.push({ name: v.paint.name[0].toUpperCase() + v.paint.name.slice(1), hex: v.paint.hex });
   const homePaint = (key) => Math.max(0, PAINTS.findIndex((p) => CARS[key].paint && p.hex === CARS[key].paint.hex));
-  let paintIdx = PAINTS[saved.paint] ? +saved.paint : homePaint(carKey);
+  let paintIdx = saved.car === carKey && PAINTS[saved.paint] ? +saved.paint : homePaint(carKey);   // (?car= may name another car than the saved one)
   const paintFor = { [carKey]: paintIdx };
   const paintNow = () => PAINTS[paintIdx];
   let car = RaceCar.create(specs[carKey]);
@@ -160,14 +161,17 @@ const DestructionGame = (() => {
     traffic.reset();
     placeParked();
     props.reset(); R.drawProps(true);
-    wrecks = W.create(level, { damage: RaceWorld.damage, values: VALUES, seed: 11 });
+    for (const pr of props.list) pr.paidOut = false;
+    wrecks = W.create(level, { damage: RaceWorld.damage, values: VALUES, seed: 11, dents: true });
+    bentAs.clear();
     adapters = new Map(); taken = new Set(); pumpsLit = new Set(); pending = [];
     look.reset();
     placeCar(P0); me.frozen = true; me.ghost = 0;
     boost = 1; boostAtImpact = 0; health = 1; hurtAt = -1; cbReady = false; cbUsed = false; lastCash = 0; tally = null;
+    shownTotal = 0; lastMedal = null;
     simT = -3; countdown = 4; tRun = 0; acc = 0; stepN = 0;
     R.setCrashLift(0); R.cam.init = false;
-    FX.setTimeScale(1);
+    FX.engineStop(); FX.setTimeScale(1);
     popups.forEach(p => { p.el.style.opacity = 0; p.alive = false; });
     playerWreck = null; boomFocus = null; focus.init = false;
     $('#cb').hidden = true; $('#cb').classList.remove('ready'); $('#t-boost').textContent = 'Boost';
@@ -179,6 +183,9 @@ const DestructionGame = (() => {
   // ---------------------------------------------------------------- drawing the vehicles
   const M4 = new T.Matrix4(), M5 = new T.Matrix4(), Qt = new T.Quaternion(), Vp = new T.Vector3(), S1 = new T.Vector3(1, 1, 1);
   const paintOf = (v) => DestructionLook.PAINTS[(v.paint || 0) % 8];
+  // where to draw a driving car: its pose, carried on by the time since the last step (a screen faster
+  // than 60 Hz would otherwise show it move by 1 step one frame and 2 the next)
+  function drawnPose(c) { const p = c.pose; return { x: p.x + c.vx * acc, z: p.z + c.vz * acc, heading: p.heading + c.yaw * acc }; }
   function wreckMatrix(b, out) {
     // the body's pose, then from its box's middle to the model's origin (on the ground, at the spec's origin)
     out.compose(Vp.set(b.p[0], b.p[1], b.p[2]), Qt.set(b.q[0], b.q[1], b.q[2], b.q[3]), S1);
@@ -194,11 +201,12 @@ const DestructionGame = (() => {
     for (const v of driving) {
       const c = v.body.car, key = v.type;
       if (traffic.HEAVY[key]) {
-        M4.makeRotationY(-c.h).setPosition(c.x - Math.cos(c.h) * c.cgX, c.y, c.z - Math.sin(c.h) * c.cgX);
+        const p = drawnPose(c);
+        M4.makeRotationY(-c.h).setPosition(p.x, c.y, p.z);
         dh(key, slots[key]++, M4, heavyPaint(v), null);
       } else {
-        const p = c.pose, i = slots[key]++;
-        dc(key, i, { x: p.x, z: p.z, h: p.heading, pitch: c.pitch + c.gPitch, roll: c.roll + c.gRoll, lift: c.y, steer: c.steer, spins: c.wheels.map(w => w.spin), paint: paintOf(v) });
+        const p = drawnPose(c), i = slots[key]++;
+        dc(key, i, { x: p.x, z: p.z, h: p.heading, pitch: c.pitch + c.gPitch, roll: c.roll + c.gRoll, lift: c.y + c.kerbY, steer: c.steer, spins: c.wheels.map(w => w.spin), paint: paintOf(v) });
         dd(key, i, null);
       }
     }
@@ -206,7 +214,7 @@ const DestructionGame = (() => {
       if (b.kind === 'player' || b.kind === 'chunk' || b.kind === 'proxy' || b.model) continue;
       const key = b.key;
       wreckMatrix(b, M4);
-      const d = b.dents.concat([b.exploded ? 1 : Math.min(0.6, b.burn >= 0 ? b.burn * 0.2 : 0)]);
+      const d = { cage: b.cage, burnt: b.exploded ? 1 : Math.min(0.6, b.burn >= 0 ? b.burn * 0.2 : 0) };
       if (traffic.HEAVY[key]) dh(key, slots[key]++, M4, key === 'bus' ? DestructionLook.BUS_PAINTS[(b.paint || 0) % 4] : DestructionLook.PAINTS[(b.paint || 0) % 8], d);
       else { const i = slots[key]++; dc(key, i, { matrix: M4, spins: b.spins || [0, 0, 0, 0], paint: DestructionLook.PAINTS[(b.paint || 0) % 8] }); dd(key, i, d); }
     }
@@ -224,7 +232,7 @@ const DestructionGame = (() => {
     b.spins = c.wheels.map(w => w.spin);
     if (v.parked) { const i = world.bodies.indexOf(v.body); if (i >= 0) { world.bodies.splice(i, 1); world.bodies.forEach((x, k) => { x.id = k; }); } parked.splice(parked.indexOf(v), 1); }
     else traffic.release(v);
-    if (dv > 2.5) wrecks.settle(b, RaceWorld.damage(dv) * W.DAMAGE_SCALE, P || b.p);
+    if (dv > 2.5) { wrecks.settle(b, RaceWorld.damage(dv) * W.DAMAGE_SCALE, P || b.p); if (P) wrecks.strike(b, P, dv); }
     return b;
   }
   // the driving vehicles as boxes (for the wrecks and the crash solver)
@@ -244,21 +252,16 @@ const DestructionGame = (() => {
     if (car.spec.rig) { rigCrash(e, otherB, other); return; }
     const ground = level.terrain(car.x, car.z);
     const lattice = other && !traffic.HEAVY[other.type];   // a car: both in the crash solver
-    const unit = (b, u) => {
-      const c = b.car, o = { key: c.key, massKg: c.m, pose: c.pose, velocity: c.originVelocity(), yawRate: c.yaw };
-      const lift = c.y - ground;
-      if (u === 0 && (c.air || lift > 0.05)) Object.assign(o, { lift, vy: c.vy, pitch: c.pitch + c.gPitch, roll: c.roll + c.gRoll });
-      return o;
-    };
+    const slope = RaceCrash.groundAround(level, car.x, car.z, car.vx, car.vz, ground);
     const bodies = lattice ? [me, otherB] : [me];
-    const units = bodies.map(unit);
+    const units = bodies.map(b => RaceCrash.unitOf(b.car, ground, slope));
     // the level near the crash, and the vehicles near it as moving boxes (with roofs)
     const ex = e.x, ez = e.z, near = level.collidersNear(ex, ez, 32);
-    const boxes = near.filter(o => o.box).map(o => ({ x: o.x, z: o.z, hx: o.hx, hz: o.hz, angle: o.angle, height: o.height }));
+    const boxes = near.filter(o => o.box).map(o => ({ x: o.x, z: o.z, hx: o.hx, hz: o.hz, angle: o.angle, height: o.height, top: true }));
     const cyls = near.filter(o => !o.box).map(o => ({ x: o.x, z: o.z, r: o.r, height: o.height }));
     const movers = traffic.vehicles.concat(parked).filter(v => (!lattice || v !== other) && Math.hypot(v.body.car.x - ex, v.body.car.z - ez) < 20);
     for (const v of movers) { const d = driverBox(v); boxes.push({ x: d.x, z: d.z, hx: d.hl, hz: d.hw, angle: d.h, height: d.height, vx: d.vx, vz: d.vz, top: true }); }
-    crash = RaceCrash.start({ units, world: { boxes, cyls }, duration: 0.9, damage: DAMAGE, solver: solverPick.solver });
+    crash = RaceCrash.start({ units, world: { boxes, cyls, ground: slope }, duration: 0.9, damage: DAMAGE, solver: solverPick.solver });
     crash.impactKmh = e.vn * 3.6; crash.lift = ground;
     R.setCrashLift(ground); PT.y = ground;
     crashUnits = bodies.map((b, u) => ({ body: b, model: u === 0 ? R.player : R.wrecks[b.car.key], view: crash.unitView(u), paint: u === 0 ? paintNow().hex : paintOf(other), spec: specs[b.car.key], v: b === me ? null : other }));
@@ -269,7 +272,7 @@ const DestructionGame = (() => {
     if (lattice) {
       if (other.parked) { const i = world.bodies.indexOf(otherB); world.bodies.splice(i, 1); world.bodies.forEach((x, k) => { x.id = k; }); parked.splice(parked.indexOf(other), 1); } else traffic.release(other);
     } else if (other) {
-      const b = wreckVehicle(other, e.vn * 0.6);   // (arcade: a bus or tanker takes a real beating from a car)
+      const b = wreckVehicle(other, e.vn * 0.6, [e.x, car.y + 0.6, e.z]);   // (arcade: a bus or tanker takes a real beating from a car)
       wrecks.hold(b);
       crash.held = [b];
     }
@@ -313,19 +316,19 @@ const DestructionGame = (() => {
   // car against it (a moving box with a roof); into anything heavier or a wall: straight to the pile-up
   function tankCrash(e, otherB, other) {
     const S = car.spec, pose = car.pose, ground = level.terrain(car.x, car.z);
-    const tb = wrecks.add({ kind: 'player', key: S.key, p: [pose.x, car.y, pose.z], q: W.yawQ(car.h), v: [car.vx, 0, car.vz], w: [0, -car.yaw, 0], m: car.m, lo: S.lo, hi: S.hi, value: 0 });
+    const tb = wrecks.add({ kind: 'player', key: S.key, p: [pose.x, car.y, pose.z], q: W.yawQ(car.h), v: [car.vx, 0, car.vz], w: [0, -car.yaw, 0], m: car.m, lo: S.lo, hi: S.hi, value: 0, stiff: true });
     tb.model = R.player; tb.hand = { p: [0, 0, 0], q: [0, 0, 0, 1] };
     playerWreck = tb; me.frozen = true;
     if (other && !traffic.HEAVY[other.type]) {
       wrecks.hold(tb);
       const c = otherB.car, B = world.box(me);
-      const u = { key: c.key, massKg: c.m, pose: c.pose, velocity: c.originVelocity(), yawRate: c.yaw };
+      const slope = RaceCrash.groundAround(level, c.x, c.z, c.vx, c.vz, ground), u = RaceCrash.unitOf(c, ground, slope);
       const near = level.collidersNear(e.x, e.z, 32);
-      const boxes = near.filter(o => o.box).map(o => ({ x: o.x, z: o.z, hx: o.hx, hz: o.hz, angle: o.angle, height: o.height }));
+      const boxes = near.filter(o => o.box).map(o => ({ x: o.x, z: o.z, hx: o.hx, hz: o.hz, angle: o.angle, height: o.height, top: true }));
       const cyls = near.filter(o => !o.box).map(o => ({ x: o.x, z: o.z, r: o.r, height: o.height }));
       boxes.push({ x: B.x, z: B.z, hx: B.hx, hz: B.hz, angle: car.h, height: S.height, vx: car.vx, vz: car.vz, top: true });
       for (const v of traffic.vehicles.concat(parked).filter(v => v !== other && Math.hypot(v.body.car.x - e.x, v.body.car.z - e.z) < 20)) { const d = driverBox(v); boxes.push({ x: d.x, z: d.z, hx: d.hl, hz: d.hw, angle: d.h, height: d.height, vx: d.vx, vz: d.vz, top: true }); }
-      crash = RaceCrash.start({ units: [u], world: { boxes, cyls }, duration: 0.9, damage: DAMAGE, solver: solverPick.solver });
+      crash = RaceCrash.start({ units: [u], world: { boxes, cyls, ground: slope }, duration: 0.9, damage: DAMAGE, solver: solverPick.solver });
       crash.lift = ground; crash.held = [tb];
       R.setCrashLift(ground); PT.y = ground;
       crashUnits = [{ body: otherB, model: R.wrecks[c.key], view: crash.unitView(0), paint: paintOf(other), spec: specs[c.key], v: other }];
@@ -368,16 +371,61 @@ const DestructionGame = (() => {
     Q.cursor = cr.events.length;
     Q.push(...fresh);
     Q.sort((a, b) => a.t - b.t);
-    const lift = cr.lift || 0;
+    const lift = cr.lift || 0, B = look.embers;
     while (Q.length && Q[0].t <= t) {
-      const e = Q.shift(), y = e.y + lift, pos = [e.x, y, e.z];
-      if (e.type === 'first') { if (!FX.crashClip(cr.sound, pos)) FX.crunch(1, pos); look.embers.spawn(e.x, y, e.z, 40, 'spark', [0, 0.6, 0]); look.embers.spawn(e.x, y, e.z, 16, 'dust'); look.shake(0.8, e.x, y, e.z); }
-      else if (e.type === 'contact') { if (Math.random() < 0.25) FX.crunch(Math.min(1, e.mag / 3000), pos); if (Math.random() < 0.5) look.embers.spawn(e.x, y, e.z, 4, 'spark', [0, 0.3, 0]); }
-      else if (e.type === 'detach') { FX.tear(e.mass, pos); FX.clank(e.mass, pos); look.embers.spawn(e.x, y, e.z, Math.min(24, 6 + Math.round(e.mass)), 'spark', [0, 0.6, 0]); }
-      else if (e.type === 'glass') { FX.glass(e.mass, pos); look.embers.spawn(e.x, y, e.z, 12, 'glass'); }
+      const e = Q.shift(), y = e.y + lift, pos = [e.x, y, e.z], v = crashV(cr, e.x, e.z, t);   // (what flies off goes with the wreck)
+      if (e.type === 'first') { if (!FX.crashClip(cr.sound, pos)) FX.crunch(1, pos); B.jet(e.x, y, e.z, 110, 'spark', v[0] * -0.25, 2, v[2] * -0.25, 8); B.spawn(e.x, y, e.z, 50, 'spark', [0, 0.6, 0]); B.jet(e.x, y, e.z, 26, 'chip', v[0] * 0.3, 1.5, v[2] * 0.3, 3); look.dust(e.x, y - 0.3, e.z, 1.2, v[0], v[2]); look.shake(0.8, e.x, y, e.z); }
+      else if (e.type === 'contact') { if (Math.random() < 0.25) FX.crunch(Math.min(1, e.mag / 3000), pos); B.jet(e.x, y, e.z, Math.min(7, 1 + e.mag / 300), 'spark', v[0] * -0.15, 0.8, v[2] * -0.15, 5.5); }
+      else if (e.type === 'detach') { FX.tear(e.mass, pos); FX.clank(e.mass, pos); B.spawn(e.x, y, e.z, Math.min(40, 8 + Math.round(e.mass)), 'spark', [v[0] * 0.1, 0.6, v[2] * 0.1]); }
+      else if (e.type === 'glass') { FX.glass(e.mass, pos); B.jet(e.x, y, e.z, 34, 'glass', v[0] * 0.5, 0.8, v[2] * 0.5, 3); }
       else if (e.type === 'crack') FX.crack(0.8, pos);
-      else if (e.type === 'burst') { FX.blowout(pos); look.embers.spawn(e.x, lift + 0.15, e.z, 10, 'dust'); }
+      else if (e.type === 'burst') { FX.blowout(pos); B.spawn(e.x, lift + 0.15, e.z, 10, 'dust'); }
     }
+  }
+  // how fast the crashed car nearest a point is moving at t (m/s)
+  const HV = [0, 0, 0];
+  function crashV(cr, x, z, t) {
+    const F = cr.F.t, n = F.length;
+    let best = Infinity, k = 0;
+    while (k < n - 4 && F[k + 1] <= t) k++;
+    HV[0] = HV[1] = HV[2] = 0;
+    for (const U of (state === 'replay' ? dclip.units : crashUnits)) {
+      const A = U.view.frames.axes, a = A[k], b = A[k + 3], dt = F[k + 3] - F[k], d = a ? Math.hypot(a[0] - x, a[2] - z) : Infinity;
+      if (b && dt > 0 && d < best) { best = d; for (let i = 0; i < 3; i++) HV[i] = (b[i] - a[i]) / dt; }
+    }
+    return HV;
+  }
+  // the wrecks sliding (their contacts of the last step): the tyres of one on its wheels leave rubber;
+  // one on its side or roof scores the road and throws sparks, and so does metal along metal. The
+  // loudest near you is heard
+  const SV = [0, 0, 0], UP = [0, 1, 0];
+  let grinding = 0;
+  function wreckScrapes() {
+    const L = wrecks.contacts, B = look.embers, M = look.marks;
+    let jets = 5, loud = 0;
+    for (let i = 0; i < L.length; i++) {
+      const c = L[i], a = c.a;
+      if (!(c.jn > 0) || a.kind === 'proxy') continue;
+      const v = wrecks.slip(c, SV), s = Math.hypot(v[0], v[1], v[2]);
+      if (s < 1.5) continue;
+      const road = !c.b && !c.kin && c.n[1] > 0.6, id = 8 + 5 * a.id;
+      if (road && a.kind !== 'chunk' && W.rot(a.q, UP)[1] > 0.75) {   // on its wheels
+        if (i && L[i - 1].a === a) continue;   // (once a step for each)
+        const X = (a.hi[0] - a.lo[0]) * 0.31, Z = (a.hi[2] - a.lo[2]) * 0.42;
+        for (let w = 0; w < 4; w++) {
+          const q = W.rot(a.q, [w & 1 ? X : -X, 0, w & 2 ? Z : -Z]), x = a.p[0] + q[0], z = a.p[2] + q[2];
+          M.lay(id + w, x, level.groundAt(x, z).h + 0.014, z, 0.24, Math.min(0.75, 0.2 + s * 0.05));
+        }
+        if (Math.random() < 0.05 * s * look.detail) look.puff(CrashFire.TYRE, c.P[0], c.P[1] + 0.2, c.P[2], v[0] * 0.3, 0.6, v[2] * 0.3, 0.6, 1.4, 0.75, 0.2);
+        continue;
+      }
+      if (road && a.kind !== 'chunk' && !(i && L[i - 1].a === a)) M.lay(id + 4, c.P[0], c.P[1] + 0.016, c.P[2], 0.28, Math.min(0.5, 0.2 + s * 0.03), true);
+      if (s < 3 || jets <= 0 || Math.random() > (a.kind === 'chunk' ? 0.1 : 0.4)) continue;
+      jets--;
+      B.jet(c.P[0], c.P[1] + 0.04, c.P[2], Math.min(7, 1 + s * 0.35), 'spark', v[0] * 0.8, 0.6 + s * 0.06, v[2] * 0.8, 1 + s * 0.08);
+      if (a.kind !== 'chunk') loud = Math.max(loud, Math.min(1, s / 18) * Math.max(0, 1 - R.camera.position.distanceTo(PV.set(c.P[0], c.P[1], c.P[2])) / 70));
+    }
+    grinding = Math.max(loud, grinding - 0.06);
   }
   // the impact in slow motion: the junction runs on at the playback's pace
   function updateImpact(dt) {
@@ -434,7 +482,7 @@ const DestructionGame = (() => {
       // damage from the crash itself: the hit's speed, its share
       const share = mine ? 0.5 : 0.5, dv = (crash.impactKmh / 3.6) * 1.2 * share;
       wrecks.settle(b, RaceWorld.damage(dv) * W.DAMAGE_SCALE * 1.4, b.p);
-      b.model = U.model; b.hand = { p: c.slice(), q: q1 };
+      b.model = U.model; b.hand = { p: c.slice(), q: q1, X, strain: V.strain[kL] };
       U.wreck = b;
       if (mine) playerWreck = b;
       wrecks.remove(U.proxy);
@@ -455,7 +503,7 @@ const DestructionGame = (() => {
     const U = crashUnits[0], V = U.view.frames, P = V.poses, kL = P.length - 1, k0 = Math.max(0, kL - 5), dtF = Math.max(1e-4, V.t[kL] - V.t[k0]), S = U.spec;
     const vel = (i) => { const a = P[k0][i], b = P[kL][i]; return a && b ? [(b[0] - a[0]) / dtF, (b[1] - a[1]) / dtF, (b[2] - a[2]) / dtF] : [0, 0, 0]; };
     const h = P[kL][0];
-    const b = wrecks.add({ kind: 'player', key: S.key, p: h.slice(0, 3), q: h.slice(3), v: vel(0), w: [0, 0, 0], m: S.massKg, lo: S.lo, hi: S.hi, value: 0 });
+    const b = wrecks.add({ kind: 'player', key: S.key, p: h.slice(0, 3), q: h.slice(3), v: vel(0), w: [0, 0, 0], m: S.massKg, lo: S.lo, hi: S.hi, value: 0, stiff: true });
     b.model = U.model; b.hand = { p: [0, 0, 0], q: [0, 0, 0, 1] };
     U.wreck = b; playerWreck = b;
     U.view.pieces.forEach((n, i) => {
@@ -488,6 +536,7 @@ const DestructionGame = (() => {
 
   // ---------------------------------------------------------------- explosions, pumps, Crashbreaker
   function onExplode(e) {
+    if (recOn()) fxRec.push({ type: 'explode', kind: e.kind, x: e.x, y: e.y, z: e.z, r: e.r });
     const size = e.kind === 'tanker' ? 1.15 : e.kind === 'pump' ? 0.75 : e.kind === 'crashbreaker' ? 0.95 : e.kind === 'bus' || e.kind === 'truck' ? 0.6 : 0.42;
     look.blast(e.x, e.y, e.z, e.r, size);
     FX.explosion(size, [e.x, e.y, e.z]);
@@ -511,7 +560,7 @@ const DestructionGame = (() => {
       const f = (1 - d / r) ** 2, s = v0 * f * Math.min(3, Math.sqrt(150 / pr.T.m));
       pr.v[0] += dx / d * s; pr.v[1] += (dy / d + 0.8) * s; pr.v[2] += dz / d * s;
       pr.w[0] += (Math.random() - 0.5) * 6 * f; pr.w[2] += (Math.random() - 0.5) * 6 * f;
-      pr.awake = true; pr.still = 0; pr.awakeT = 0; pr.dirty = true;
+      pr.awake = true; pr.still = 0; pr.awakeT = 0; pr.dirty = true; pr.hit = pr.hit || 1;   // (a pole is off its base)
       knocked(pr, null, [pr.p[0], pr.p[1], pr.p[2]]);
     }
   }
@@ -619,7 +668,9 @@ const DestructionGame = (() => {
     state = 'tally';
     const L = wrecks.ledger;
     L.frozen = true;   // what happens from here on is for show
-    tally = { t: 0, from: 0, to: L.total, shown: 0, medal: medalOf(L.total), stamped: false };
+    // the best is decided and kept now (the total is final): a retry during the count-up doesn't lose it
+    tally = { t: 0, from: 0, to: L.total, shown: 0, medal: medalOf(L.total), stamped: false, isBest: !best || L.total > best.total };
+    if (tally.isBest && !TEST) { best = { total: L.total, medal: tally.medal }; try { localStorage.setItem(bestKey, JSON.stringify(best)); } catch (e) { /* not kept */ } }
     shownTotal = 0;
     for (const g of ['b', 's', 'g']) $('#goal-' + g).classList.remove('got');
     FX.engineStop();
@@ -635,11 +686,8 @@ const DestructionGame = (() => {
     for (const [m, id] of [['bronze', 'b'], ['silver', 's'], ['gold', 'g']]) if (tl.shown >= level.medals[m] && !$('#goal-' + id).classList.contains('got')) $('#goal-' + id).classList.add('got');
     if (k >= 1 && !tl.stamped) {
       tl.stamped = true;
-      const L = wrecks.ledger;
       if (tl.medal) { callout(tl.medal, tl.medal, 1800); if (audio) FX.medal(tl.medal === 'gold' ? 3 : tl.medal === 'silver' ? 2 : 1); }
-      const isBest = !best || L.total > best.total;
-      if (isBest && !TEST) { best = { total: L.total, medal: tl.medal }; try { localStorage.setItem(bestKey, JSON.stringify(best)); } catch (e) { /* not kept */ } }
-      setTimeout(() => showResults(isBest), 1500);
+      setTimeout(() => { if (tally === tl) showResults(tl.isBest); }, 1500);   // (not after a retry)
     }
     camAngle += dt * 0.12 * spinK();
     watchCam({ x: 0, z: -4, y: 0 }, camAngle, 46, 24, dt);
@@ -719,7 +767,7 @@ const DestructionGame = (() => {
     if (key === LEVEL || !DestructionLevel.LEVELS[key] || state !== 'select') return;
     FX.ui('move');
     try { localStorage.setItem('destruction-level', key); localStorage.setItem('destruction-choice', JSON.stringify({ car: carKey, paint: paintIdx })); } catch (e) { /* not kept */ }
-    const u = new URL(location.href); u.searchParams.set('level', key); Music.leave(() => { location.href = u.toString(); });
+    const u = new URL(location.href); u.searchParams.set('level', key); u.searchParams.set('car', carKey); Music.leave(() => { location.href = u.toString(); });
   }
   function updateSelect(inp) {
     if (inp.nav.y) { selRow = (selRow + inp.nav.y + 3) % 3; showSelect(); FX.ui('move'); }
@@ -744,22 +792,33 @@ const DestructionGame = (() => {
   function toSelect() { resetAttempt(); placeCar(SHOW); state = 'select'; $('#results').hidden = true; $('#hud').hidden = true; $('#select').hidden = false; showSelect(); }
 
   // ---------------------------------------------------------------- the run: driving down
+  // a wheel meets a kerb (world.js): a thump, felt in the pad
+  let kerbAt = 0;
+  function kerbStrike() {
+    const v = car.kerbHit; car.kerbHit = 0;
+    if (state !== 'run' || v < 0.3 || Math.abs(simT - kerbAt) < 0.06) return;
+    kerbAt = simT;
+    FX.thud(4 + 2.5 * v, [car.x, car.y, car.z]); RaceInput.rumble(Math.min(0.7, 0.15 + v / 10), 0.3, 60);
+  }
   function handleContact(e) {
     const mine = e.a === me || e.b === me;
     if (!mine) return;
     if (e.kind === 'land') {
-      if (e.vn > 3) { FX.thud(Math.min(40, e.vn * 5), [e.x, car.y, e.z]); RaceInput.rumble(Math.min(1, e.vn / 10), 0.5, 140); if (e.vn > 5) look.embers.spawn(e.x, car.y + 0.1, e.z, 14, 'spark', [car.vx * 0.2, 0.4, car.vz * 0.2]); }
+      if (e.vn > 3) { FX.thud(Math.min(40, e.vn * 5), [e.x, car.y, e.z]); RaceInput.rumble(Math.min(1, e.vn / 10), 0.5, 140); look.dust(e.x, car.y, e.z, Math.min(1, e.vn / 9), car.vx, car.vz); look.shake(Math.min(0.6, e.vn / 14)); if (e.vn > 5) look.embers.jet(e.x, car.y + 0.05, e.z, 40, 'spark', car.vx * 0.7, 1, car.vz * 0.7, 2.5); }
       return;
     }
     if (state !== 'run') return;
-    if (car.kind === 'tracked') { if (e.vn > (e.kind === 'car' ? 2 : 4)) triggerCrash(e); return; }   // the tank: its first real contact
+    // another vehicle, at 2 m/s or more: that's the crash (lighter, it's a nudge); the tank: also anything else at 4 m/s
+    if (e.kind === 'car' && e.vn > 2) { triggerCrash(e); return; }
+    if (car.kind === 'tracked') { if (e.vn > 4) triggerCrash(e); return; }
     let d = RaceWorld.hitDamage(e, me);
     if (simT - hurtAt < 0.15) { const x = Math.max(0, d - hurtD); hurtD = Math.max(hurtD, d); d = x; } else if (d > 0) { hurtAt = simT; hurtD = d; }
     if (d > 0) health = Math.max(0, health - d);
     if (d >= 0.06 || health <= 0) { triggerCrash(e); return; }
-    if (e.vn > 2) { FX.hit(Math.min(4e5, e.J * 40), [e.x, car.y + 0.5, e.z]); look.embers.spawn(e.x, car.y + 0.45, e.z, Math.min(40, 8 + e.vn * 3), 'spark', [e.nx * 2, 1.5, e.nz * 2]); }
+    if (e.vn > 2) { FX.hit(Math.min(4e5, e.J * 40), [e.x, car.y + 0.5, e.z]); look.embers.jet(e.x, car.y + 0.45, e.z, Math.min(70, 10 + e.vn * 6), 'spark', car.vx * 0.6 + e.nx * 2, 1.2, car.vz * 0.6 + e.nz * 2, 2.5); }
   }
   function collectPickups(x, y, z, reach) {
+    if (wrecks.ledger.frozen) return;   // (the attempt is being counted up)
     level.pickups.forEach((p, i) => {
       if (taken.has(i)) return;
       const py = level.groundAt(p.x, p.z).h + p.y;
@@ -888,9 +947,10 @@ const DestructionGame = (() => {
 
   // ---------------------------------------------------------------- touch screens
   const upright = window.matchMedia('(orientation: portrait)');
+  // the first tap or click starts the sound (browsers only allow it inside one, or a key press)
+  window.addEventListener('pointerdown', () => { if (!audio) { FX.initAudio(); audio = true; } });
   if (TOUCH) {
     RaceInput.bindTouch($('#touch'));
-    window.addEventListener('pointerdown', () => { if (!audio) { FX.initAudio(); audio = true; } });
     if (document.fullscreenEnabled) {
       $('#btn-full').hidden = false;
       $('#btn-full').addEventListener('click', () => {
@@ -901,7 +961,7 @@ const DestructionGame = (() => {
   }
   // the pause menu (Esc, P, the controller's Menu button, the HUD's menu button or a phone's II):
   // carry on, retry, quit to the select screen, or leave for the other game mode or home
-  function setPaused(on) { paused = on; $('#pause').hidden = !on; if (on) RaceInput.menuReset(); FX.ui('back'); }
+  function setPaused(on) { paused = on; $('#pause').hidden = !on; if (on) { RaceInput.menuReset(); FX.engineStop(); } else if (audio && state === 'run') FX.engineStart(); FX.ui('back'); }
   $('#btn-resume').addEventListener('click', () => { if (upright.matches && TOUCH) return; setPaused(false); });
   $('#btn-retry').addEventListener('click', () => { setPaused(false); retry(); });
   $('#btn-quit').addEventListener('click', () => { setPaused(false); toSelect(); });
@@ -929,14 +989,17 @@ const DestructionGame = (() => {
     if (TEST) return testInput();
     return Object.assign({}, input, { boost: !!input.boost && boost > 0.01 });
   }
+  let pace = 1;   // how fast the effects run
   function frame(now) {
-    const dtReal = Math.min(0.1, (now - last) / 1000); last = now;
+    const real = (now - last) / 1000, dtReal = Math.min(0.1, real); last = now;
+    if (!paused) quality.frame(Math.min(0.5, real));
+    look.detail = [1, 0.6, 0.35, 0.25, 0.2][quality.level] * (TOUCH ? 0.6 : 1);
     if (TEST) testOut.frames.push([state, Math.round(dtReal * 1000)]);
     input = RaceInput.poll(dtReal);
     viewInput(dtReal);
     if (input.any && !audio) { FX.initAudio(); audio = true; }
     if (input.pause && PAUSABLE.includes(state)) setPaused(!paused);
-    else if (paused) RaceInput.menu($('#pause'), input);   // arrows or the d-pad, Enter or A
+    else if (paused) { RaceInput.menu($('#pause'), input); input.start = false; }   // arrows or the d-pad, Enter or A (which the select screen mustn't take too)
     if (TOUCH) {
       const show = ['countdown', 'run', 'impact', 'pileup'].includes(state);
       if ($('#touch').hidden === show) $('#touch').hidden = !show;
@@ -964,7 +1027,12 @@ const DestructionGame = (() => {
       }
       // the junction's own time: real time, but the impact's playback pace while the solver runs it
       let gameDt = dt;
-      if (state === 'impact') gameDt = updateImpact(dtReal);
+      if (state === 'impact') { gameDt = updateImpact(dtReal); pace = Math.max(0.16, gameDt / Math.max(1e-4, dtReal)); }
+      else pace = scale;
+      if (state === 'run') {
+        CrashFire.tyres(look.puff, look.marks, car, 0, dt, level.groundAt, look.detail);
+        CrashFire.exhaust(look.puff, car, specs[carKey], dt, look.detail);
+      }
       if (state === 'pileup') handT += dt;
       acc += gameDt;
       if (state === 'run' || state === 'pileup') FX.setTimeScale(scale);
@@ -977,24 +1045,32 @@ const DestructionGame = (() => {
         const obstacles = wrecks.bodies.filter(b => b.kind !== 'chunk' && b.kind !== 'proxy').map(b => ({ x: b.p[0], z: b.p[2], r: Math.max(b.hi[0] - b.lo[0], b.hi[2] - b.lo[2]) * 0.45 }))
           .concat(state === 'impact' ? crashUnits.filter(U => U.proxy).map(U => ({ x: U.proxy.p[0], z: U.proxy.p[2], r: 2.2 })) : []);
         traffic.step(STEP, simT - STEP, obstacles);
-        const ev = world.step(STEP, (b) => b === me ? playerInput() : (b.traffic && !b.kinematic ? { brake: 0.6 } : null));
+        const ev = world.step(STEP, (b) => b === me ? playerInput() : (b.traffic && !b.kinematic ? { brake: 0.5 } : null));
         for (const e of ev) handleContact(e);
-        // light touches leave a traffic car free in the world: it's a wreck now
-        for (const v of traffic.vehicles.concat(parked).slice()) if (!v.body.kinematic) wreckVehicle(v, 3);
+        if (car.kerbHit) kerbStrike();
+        // a car that was touched is free in the world: it's a wreck now, or, from a nudge on the way
+        // to the crash, it carries on
+        for (const v of traffic.vehicles.concat(parked).slice()) if (!v.body.kinematic) {
+          if (state !== 'run') { wreckVehicle(v, 3); continue; }
+          v.body.kinematic = true;
+          if (v.parked) { const c = v.body.car; c.vx = c.vz = c.yaw = 0; }
+        }
         if (state === 'run') {
           tRun += STEP;
           if (car.boosting) boost = Math.max(0, boost - 0.2 * STEP);
           collectPickups(car.x, car.y + 0.7, car.z, 1.2);
           if (tRun > 30) { toast('No crash: retry for a score', 2500); startTally(); break; }
         }
-        // the pile-up (120 Hz)
-        if (stepN % 2 === 0 && state !== 'run' && state !== 'countdown') {
+        // the wrecks (120 Hz)
+        if (stepN % 2 === 0 && state !== 'countdown') {
           const drivers = traffic.vehicles.concat(parked).map(driverBox);
           // the solver's cars run into traffic: those are wrecks now
           for (const U of crashUnits) if (U.proxy && U.proxy.p[1] > -40) for (const d of drivers) if (Math.hypot(d.x - U.proxy.p[0], d.z - U.proxy.p[2]) < d.hl + 2.6 && boxHit(d, U.proxy)) wreckVehicle(d.ref, Math.hypot(d.vx - U.proxy.v[0], d.vz - U.proxy.v[2]));
+          wreckEvents();   // what was paid since the last step (it starts its list afresh)
           const res = wrecks.step(STEP * 2, traffic.vehicles.concat(parked).map(driverBox));
+          wreckScrapes();
           for (const t of res.touches) if (t.driver.ref && (traffic.vehicles.includes(t.driver.ref) || parked.includes(t.driver.ref))) wreckVehicle(t.driver.ref, t.vn * 1.2 * t.body.m / (t.body.m + t.driver.ref.body.car.m), [t.body.p[0], t.body.p[1], t.body.p[2]]);
-          for (const ev2 of res.events) wreckEvent(ev2);
+          wreckEvents();
           if (playerWreck) collectPickups(playerWreck.p[0], playerWreck.p[1], playerWreck.p[2], 1.6);
         }
         // pumps going up
@@ -1023,18 +1099,19 @@ const DestructionGame = (() => {
       const dt = simT - h.t, b = h.b;
       return { dp: +Math.hypot(b.p[0] - h.p[0] - h.v[0] * dt, b.p[2] - h.p[2] - h.v[2] * dt).toFixed(3), dv: +Math.hypot(b.v[0] - h.v[0], b.v[2] - h.v[2]).toFixed(2), v: +Math.hypot(h.v[0], h.v[2]).toFixed(2), dt: +dt.toFixed(3) };
     });
+    const live = paused ? 0 : dtReal;   // the camera, the fires and the explosions stand still while paused
     // the cars that went through the solver: their shape, moved as their wrecks
     for (const b of wrecks.bodies) if (b.model) placeModel(b);
     for (const ch of chunks) placeChunk(ch);
     if (state === 'pileup' || state === 'tally') for (const U of crashUnits) U.model.updateDestruction(tPlayEnd + handT, U.view.frames.t.length - 1, U.view.frames.t.length - 1, 0), reposeChunks(U);
     // the player's car before the crash, and the camera
     if (state === 'select' || state === 'countdown' || state === 'run') {
-      const p = car.pose, spinNow = car.wheels[2].spin;
-      R.drawPlayer({ x: p.x, z: p.z, h: p.heading, pitch: car.pitch + car.gPitch, roll: (car.kind === 'bike' ? -car.lean : car.roll) + car.gRoll, lift: car.y, steer: car.steer, wheelie: car.wheelie, car }, spinNow - prevSpin);
+      const p = drawnPose(car), spinNow = car.wheels[2].spin;
+      R.drawPlayer({ x: p.x, z: p.z, h: p.heading, pitch: car.pitch + car.gPitch, roll: (car.kind === 'bike' ? -car.lean : car.roll) + car.gRoll, lift: car.y + car.kerbY, steer: car.steer, wheelie: car.wheelie, car }, spinNow - prevSpin);
       prevSpin = spinNow;
       if (state === 'select') { selT += dtReal; R.orbit({ x: car.x, z: car.z, y: car.y }, car.h + 0.35 + 0.3 * Math.sin(selT * 0.35), 6.4 * Math.max(1, specs[carKey].length / 4.86), 1.5, level); }
-      else R.follow({ x: p.x, z: p.z, h: p.heading, y: car.y, speed: car.speed, boost: car.boosting, size: [specs[carKey].length, specs[carKey].height] }, dtReal);
-    } else if (state === 'pileup') pileupCamera(dtReal);
+      else R.follow({ x: p.x, z: p.z, h: p.heading, y: car.y + car.kerbY, speed: car.speed, boost: car.boosting, size: [specs[carKey].length, specs[carKey].height] }, dtReal);
+    } else if (state === 'pileup') pileupCamera(live);
     recordStart(dtReal);
     drawVehicles();
     R.drawProps();
@@ -1045,11 +1122,12 @@ const DestructionGame = (() => {
       fires.push({ x: b.p[0] + f[0], y: b.p[1] + f[1], z: b.p[2] + f[2], level: Math.min(1, 0.4 + b.burn * 0.4) * (b.exploded ? 1.3 : 1), size: Math.min(4, L * 0.38), seed: b.id * 31 + 7 });
     }
     const lights = traffic.vehicles.map(v => { const d = driverBox(v); return { x: d.x, z: d.z, y: d.y, h: d.h, len: d.hl * 2, wid: d.hw * 2, heavy: !!traffic.HEAVY[v.type] }; });
-    look.update(state === 'tally' || state === 'results' ? dtReal : dt, fires, lights, taken);
+    look.update(state === 'tally' || state === 'results' ? dtReal : live * pace, fires, lights, taken);   // (in the impact's slow motion the sparks hang in the air too)
     recordEnd(fires, lights);
     if (audio) {
       const fireNear = fires.reduce((m, f) => Math.max(m, f.level * Math.max(0, 1 - Math.hypot(f.x - R.camera.position.x, f.z - R.camera.position.z) / 70)), 0);
       FX.fireUpdate(Math.min(1, fireNear), 0);
+      FX.scrape(paused || state !== 'pileup' ? 0 : grinding);
       FX.ambience(state === 'select' ? 0.6 : 1);
       // the lorries, buses and tankers nearest the camera idle where they are (recorded sounds only)
       const cam = R.camera.position;
@@ -1058,7 +1136,7 @@ const DestructionGame = (() => {
       if (state === 'run' || state === 'countdown') FX.engineUpdate(car.forward * 3.6, Math.max(car.throttle, input.throttle || 0), state === 'countdown' ? 900 + 4500 * (input.throttle || 0) : car.rpm);
     }
     if (director.camera) director.camera(dtReal, state);
-    updatePopups(dtReal);
+    updatePopups(live);
     if (wrecks) hud(dtReal);
     look.render();
     requestAnimationFrame(frame);
@@ -1079,14 +1157,16 @@ const DestructionGame = (() => {
     if (!wrecks) return [];
     const out = [];
     for (const b of wrecks.bodies) {
-      if (!b.awake || b.kind === 'chunk' || b.kind === 'proxy' || Math.abs(b.v[0]) + Math.abs(b.v[2]) < 0.3) continue;
+      if (b.kind === 'chunk' || b.kind === 'proxy') continue;
       let A = adapters.get(b);
       if (!A) {
         const L = b.hi[0] - b.lo[0], Wd = b.hi[2] - b.lo[2];
-        A = { car: { spec: { xMin: -L / 2, length: L, width: Wd }, cgX: 0, m: b.m, applyImpulse: (px, pz, Jx, Jz) => wrecks.applyImpulse(b, [px - b.p[0], A.car.y + 0.5 - b.p[1], pz - b.p[2]], [Jx, 0, Jz]) }, kinematic: false, frozen: false, reach: Math.hypot(L, Wd) / 2, wreck: b };
+        A = { boxed: { h: [L / 2, (b.hi[1] - b.lo[1]) / 2, Wd / 2], w: b.w }, car: { spec: { xMin: -L / 2, length: L, width: Wd }, cgX: 0, m: b.m, applyImpulse: (px, pz, Jx, Jz) => wrecks.applyImpulse(b, [px - b.p[0], A.car.y + 0.5 - b.p[1], pz - b.p[2]], [Jx, 0, Jz]) }, kinematic: false, frozen: false, reach: Math.hypot(L, Wd) / 2, wreck: b };
         adapters.set(b, A);
       }
       const f = W.rot(b.q, [1, 0, 0]), c = W.rot(b.q, [(b.lo[0] + b.hi[0]) / 2, 0, (b.lo[2] + b.hi[2]) / 2]);
+      const m = W.rot(b.q, [(b.lo[0] + b.hi[0]) / 2, (b.lo[1] + b.hi[1]) / 2, (b.lo[2] + b.hi[2]) / 2]);
+      Object.assign(A.boxed, { p: [b.p[0] + m[0], b.p[1] + m[1], b.p[2] + m[2]], q: b.q, v: b.v, w: b.w });
       Object.assign(A.car, { x: b.p[0] + c[0], z: b.p[2] + c[2], h: Math.atan2(f[2], f[0]), vx: b.v[0], vz: b.v[2], y: b.p[1] - (b.hi[1] - b.lo[1]) / 2 });
       out.push(A);
     }
@@ -1094,16 +1174,23 @@ const DestructionGame = (() => {
   }
   function propHit(h) {
     const pos = [h.x, h.y, h.z];
-    if (h.prop.T.metal) { FX.clank(Math.min(30, h.prop.T.m / 4) * Math.min(1, h.vrel / 12), pos); look.embers.spawn(h.x, h.y, h.z, Math.min(18, 3 + Math.round(h.vrel)), 'spark', [0, 0.5, 0]); }
+    if (h.prop.T.metal) { FX.clank(Math.min(30, h.prop.T.m / 4) * Math.min(1, h.vrel / 12), pos); look.embers.spawn(h.x, h.y, h.z, Math.min(24, 4 + Math.round(h.vrel)), 'spark', [0, 0.5, 0]); }
     else FX.hit(Math.min(8000, h.prop.T.m * h.vrel * 20), pos);
     if (h.first) knocked(h.prop, h, pos);
   }
-  // what the pile-up reports
+  // two wrecks slamming together: sparks, paint and glass, dust
+  function hitFx(e) {
+    look.embers.jet(e.x, e.y, e.z, Math.min(80, 10 + e.dv * 5), 'spark', 0, 2, 0, 3 + e.dv * 0.35);
+    look.embers.jet(e.x, e.y, e.z, Math.min(24, e.dv * 1.5), 'chip', 0, 1.5, 0, 2.5); look.embers.jet(e.x, e.y + 0.3, e.z, Math.min(24, e.dv * 1.5), 'glass', 0, 1.5, 0, 3);
+    look.dust(e.x, e.y - 0.3, e.z, Math.min(1.2, e.dv / 14));
+  }
+  // what the pile-up reports (showing one can add more: those wait for the next call)
+  function wreckEvents() { for (const e of wrecks.events.splice(0)) wreckEvent(e); }
   function wreckEvent(e) {
     if (e.type === 'cash') { popup(e.amount, e.label, e.x, e.y, e.z, e.ref); lastCash = simT; if (TEST) testOut.events.push(['cash', Math.round(e.amount), e.label]); }
     else if (e.type === 'explode') { boomFocus = { x: e.x, z: e.z, t: 2 }; onExplodeVisual(e); }
     else if (e.type === 'hit' && e.dv > 6) {
-      if (recOn()) fxRec.push({ type: 'hit', x: e.x, y: e.y, z: e.z, dv: e.dv }); const d = R.camera.position.distanceTo(PV.set(e.x, e.y, e.z)); if (d < 90) FX.crunch(Math.min(1, e.dv / 20) * Math.max(0.3, 1 - d / 90), [e.x, e.y, e.z]); look.embers.spawn(e.x, e.y, e.z, Math.min(30, 4 + Math.round(e.dv)), 'spark', [0, 0.6, 0]); look.shake(Math.min(0.5, e.dv / 40), e.x, e.y, e.z); }
+      if (recOn()) fxRec.push({ type: 'hit', x: e.x, y: e.y, z: e.z, dv: e.dv }); const d = R.camera.position.distanceTo(PV.set(e.x, e.y, e.z)); if (d < 90) FX.crunch(Math.min(1, e.dv / 20) * Math.max(0.3, 1 - d / 90), [e.x, e.y, e.z]); hitFx(e); look.shake(Math.min(0.5, e.dv / 40), e.x, e.y, e.z); }
     else if (e.type === 'ignite') { if (e.body.kind === 'tanker') callout('It\'s going to blow!', 'cb', 900); }
   }
   // an explosion from inside the pile-up (a totalled vehicle or a tanker): the wrecks have had their
@@ -1123,7 +1210,25 @@ const DestructionGame = (() => {
   // the models the solver deformed, moved as their wrecks: (the wreck's pose now) x (its pose at the
   // hand-over)^-1, in the crash's lifted frame
   const MA = new T.Matrix4(), MB = new T.Matrix4(), QA = new T.Quaternion(), VA = new T.Vector3();
+  // (hit again, the lattice's nodes go in with the wreck's cage, and the metal there shows as strained)
+  const bentAs = new Map();   // model -> the cage it's drawn with
+  function bendModel(m, b, cage) {
+    const h = b.hand;
+    if (!h.X || (bentAs.get(m) || null) === cage) return;
+    bentAs.set(m, cage);
+    if (!cage) { m.redent(h.X, h.strain); return; }
+    const n = h.strain.length, X = new Float32Array(3 * n), S = new Uint8Array(n), qi = W.conj(h.q), l = [0, 0, 0], o = [0, 0, 0], box = { lo: b.lo, hi: b.hi, cage };
+    for (let a = 0; a < n; a++) {
+      W.rot(qi, [h.X[3 * a] - h.p[0], h.X[3 * a + 1] - h.p[1], h.X[3 * a + 2] - h.p[2]], l);
+      W.cageAt(box, l, o);
+      S[a] = Math.min(255, h.strain[a] + 150 * Math.hypot(o[0], o[1], o[2]));
+      W.rot(h.q, o, o.w = o.w || [0, 0, 0]);
+      for (let i = 0; i < 3; i++) X[3 * a + i] = h.X[3 * a + i] + o.w[i];
+    }
+    m.redent(X, S);
+  }
   function placeModel(b) {
+    bendModel(b.model, b, b.cage);
     const lift = crash ? crash.lift : 0, g = b.model.group;
     MA.compose(VA.set(b.p[0], b.p[1] - lift, b.p[2]), QA.set(b.q[0], b.q[1], b.q[2], b.q[3]), S1);
     MB.compose(VA.set(b.hand.p[0], b.hand.p[1], b.hand.p[2]), QA.set(b.hand.q[0], b.hand.q[1], b.hand.q[2], b.hand.q[3]), S1).invert();
@@ -1150,14 +1255,14 @@ const DestructionGame = (() => {
   // the impact and the pile-up, drifting round them, a little unsteady.
   const ring = [], MR = new T.Matrix4();
   let dclip = null, drec = null, dr = null, fxRec = [], dClock = 0;
-  const recOn = () => (state === 'run' || state === 'impact' || state === 'pileup' || state === 'tally');
+  const recOn = () => !paused && (state === 'run' || state === 'impact' || state === 'pileup' || state === 'tally');
   // the draw calls drawVehicles makes, recorded as they're made
   function dc(key, i, st) {
     R.drawCar(key, i, st);
     if (drec) drec.draws.push(st.matrix ? ['c', key, i, Float32Array.from(st.matrix.elements), st.spins ? st.spins.slice() : null, st.paint] : ['p', key, i, Object.assign({}, st, { spins: st.spins ? st.spins.slice() : null })]);
   }
-  function dh(key, i, M, paint, d) { look.drawHeavy(key, i, M, paint, d); if (drec) drec.draws.push(['h', key, i, Float32Array.from(M.elements), paint, d ? d.slice() : null]); }
-  function dd(key, i, d) { look.dentCar(key, i, d); if (drec) drec.draws.push(['d', key, i, d ? d.slice() : null]); }
+  function dh(key, i, M, paint, d) { look.drawHeavy(key, i, M, paint, d); if (drec) drec.draws.push(['h', key, i, Float32Array.from(M.elements), paint, d]); }
+  function dd(key, i, d) { look.dentCar(key, i, d); if (drec) drec.draws.push(['d', key, i, d]); }
   function recordStart(dt) {
     drec = null;
     if (!recOn()) return;
@@ -1169,11 +1274,11 @@ const DestructionGame = (() => {
   function recordEnd(fires, lights) {
     const f = drec;
     if (!f) return;
-    if (state === 'run') { const p = car.pose; f.player = { pose: { x: p.x, z: p.z, h: p.heading, pitch: car.pitch + car.gPitch, roll: (car.kind === 'bike' ? -car.lean : car.roll) + car.gRoll, lift: car.y, steer: car.steer, wheelie: car.wheelie }, spin: car.wheels[2].spin }; f.focus = [car.x, car.y, car.z]; }
+    if (state === 'run') { const p = car.pose; f.player = { pose: { x: p.x, z: p.z, h: p.heading, pitch: car.pitch + car.gPitch, roll: (car.kind === 'bike' ? -car.lean : car.roll) + car.gRoll, lift: car.y + car.kerbY, steer: car.steer, wheelie: car.wheelie }, spin: car.wheels[2].spin }; f.focus = [car.x, car.y, car.z]; }
     else if (state === 'impact' && crash) { f.player = { impact: tPlay }; f.focus = [PT.x, PT.y || 0, PT.z]; }
     else { f.player = { dest: tPlayEnd + handT }; f.focus = [focus.x, focus.y || 0, focus.z]; }
     if (state !== 'run') {
-      f.models = []; for (const b of wrecks.bodies) if (b.model) f.models.push([b.model, Float32Array.from(b.model.group.matrix.elements)]);
+      f.models = []; for (const b of wrecks.bodies) if (b.model) f.models.push([b.model, Float32Array.from(b.model.group.matrix.elements), b, b.cage]);
       f.chunks = chunks.map(ch => [ch.g.position.x, ch.g.position.y, ch.g.position.z, ch.g.quaternion.x, ch.g.quaternion.y, ch.g.quaternion.z, ch.g.quaternion.w]);
     }
     f.fires = fires.map(o => Object.assign({}, o)); f.lights = lights.map(o => Object.assign({}, o)); f.taken = [...taken];
@@ -1189,12 +1294,13 @@ const DestructionGame = (() => {
     if (!dclip || dclip.frames.length < 10) { toast('Nothing to replay', 1400); return; }
     if (dclip.crash && !dclip.crash.done) { toast('The crash is still being worked out', 1400); return; }
     resetView();
-    look.reset();
+    look.reset(true);
     for (const ch of chunks) if (ch.wheelOf) ch.wheelOf.group.add(ch.g);
     for (const U of dclip.units) { U.model.clearDestruction(); if (U.model !== R.player) U.model.group.visible = false; }
     const saved = new Map(), touched = new Set();
     for (const f of dclip.frames) if (f.props) for (const q of f.props) touched.add(q[0]);
     for (const i of touched) { const pr = props.list[i]; saved.set(i, [pr.p.slice(), pr.q.slice()]); pr.p = pr.p0.slice(); pr.q = pr.q0.slice(); pr.dirty = true; }
+    bentAs.clear();
     dr = { t: 0, fi: 0, propAt: 0, phase: 'run', Q: [], cur: { k: 0 }, list: null, saved, drone: { a: null, pos: null, look: null, alt: 7 }, spin: undefined };
     state = 'replay';
     $('#results').hidden = true; $('#hud').hidden = true;
@@ -1227,7 +1333,7 @@ const DestructionGame = (() => {
     const ct = F[0].t + dr.t;
     while (dr.fi < F.length - 1 && F[dr.fi + 1].t <= ct) {
       dr.fi++;
-      for (const e of F[dr.fi].fx) if (e.type === 'explode') blastVisual(e); else if (e.type === 'hit') look.embers.spawn(e.x, e.y, e.z, Math.min(30, 4 + Math.round(e.dv)), 'spark', [0, 0.6, 0]);
+      for (const e of F[dr.fi].fx) if (e.type === 'explode') blastVisual(e); else if (e.type === 'hit') hitFx(e);
     }
     const f = F[dr.fi];
     for (; dr.propAt <= dr.fi; dr.propAt++) { const g = F[dr.propAt].props; if (g) for (const q of g) { const pr = props.list[q[0]]; pr.p = [q[1], q[2], q[3]]; pr.q = [q[4], q[5], q[6], q[7]]; pr.dirty = true; } }
@@ -1251,10 +1357,11 @@ const DestructionGame = (() => {
       let k = Math.min(dr.cur.k, n - 2); while (k > 0 && Ft.t[k] > pl.impact) k--; while (k < n - 2 && Ft.t[k + 1] <= pl.impact) k++; dr.cur.k = k;
       const k2 = Math.min(n - 1, k + 1), s = Ft.t[k2] > Ft.t[k] ? Math.min(1, Math.max(0, (pl.impact - Ft.t[k]) / (Ft.t[k2] - Ft.t[k]))) : 0;
       for (const U of dclip.units) R.deform(U.model, U.view, k, k2, s, pl.impact);
+      for (const [m, els] of f.models) { m.group.matrix.fromArray(els); m.group.matrixWorldNeedsUpdate = true; }   // (the tank drives on over what it hit)
       fireEvents(pl.impact, cr, dr.Q);
     } else {
       if (dr.phase !== 'pile') { if (dr.phase === 'run' && dclip.crash) { /* (skipped straight here) */ } dr.phase = 'pile'; dr.list = dclip.crash ? replayHandOff() : []; }
-      for (const [m, els] of f.models) { m.group.matrix.fromArray(els); m.group.matrixWorldNeedsUpdate = true; m.group.visible = true; }
+      for (const [m, els, b, cage] of f.models) { bendModel(m, b, cage); m.group.matrix.fromArray(els); m.group.matrixWorldNeedsUpdate = true; m.group.visible = true; }
       f.chunks.forEach((c, i) => { const g = dr.list[i]; if (!g) return; g.position.set(c[0], c[1], c[2]); g.quaternion.set(c[3], c[4], c[5], c[6]); });
       if (!dclip.rigid) for (const U of dclip.units) U.model.updateDestruction(pl.dest, U.view.frames.t.length - 1, U.view.frames.t.length - 1, 0);
     }
@@ -1288,6 +1395,7 @@ const DestructionGame = (() => {
       if (dr.phase === 'run') for (const U of dclip.units) { U.model.group.visible = true; if (!dclip.rigid) U.model.prepareDestruction(U.view); }
       const n = dclip.crash.F.t.length;
       for (const U of dclip.units) R.deform(U.model, U.view, n - 1, n - 1, 0, dclip.crash.F.t[n - 1]);
+      bentAs.clear();   // (drawn without their later dents now)
       dr.list = replayHandOff();
       for (const [m, els] of last.models || []) { m.group.matrix.fromArray(els); m.group.matrixWorldNeedsUpdate = true; m.group.visible = true; }
       (last.chunks || []).forEach((c, i) => { const g = dr.list[i]; if (g) { g.position.set(c[0], c[1], c[2]); g.quaternion.set(c[3], c[4], c[5], c[6]); } });

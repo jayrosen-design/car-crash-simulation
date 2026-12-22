@@ -6,6 +6,14 @@
 <title>Car Crash Simulation</title>
 <meta name="description" content="A physics-based car crash simulation that runs in the browser: crumpling structure, parts and glass that break off, and a crash-test dummy with injury criteria.">
 <meta name="theme-color" content="#06070a">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Car Crash Simulation">
+<meta property="og:title" content="Car Crash Simulation">
+<meta property="og:description" content="A physics-based car crash simulation that runs in the browser: crumpling structure, parts and glass that break off, and a crash-test dummy with injury criteria.">
+<meta property="og:url" content="https://car-crash-simulation.vercel.app/">
+<meta property="og:image" content="https://car-crash-simulation.vercel.app/media/poster.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='15' fill='%23111'/%3E%3Cpath d='M16 16V3a13 13 0 0 1 13 13zM16 16v13A13 13 0 0 1 3 16z' fill='%23f5c518'/%3E%3C/svg%3E">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:ital,wght@0,600;0,700;0,800;1,700;1,800;1,900&family=Barlow:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700&display=swap">
@@ -39,7 +47,7 @@
     <div class="wrap hero-content">
       <p class="kicker"><span class="dot"></span>Physics-based crash testing in the browser</p>
       <h1><span>Car Crash</span><span class="hz-text">Simulation</span></h1>
-      <p class="lead">Send a Lexus or a Mustang into a barrier, a brick wall or another car at up to 150&nbsp;km/h, then replay it a millisecond at a time. The structure crumples, panels tear off, glass shatters and a crash-test dummy rides it out, with injury numbers for every test.</p>
+      <p class="lead">Send any of ten real cars into a barrier, a brick wall or another car at up to 150&nbsp;km/h, then replay it a millisecond at a time. The structure crumples, panels tear off, glass shatters and a crash-test dummy rides it out, with injury numbers for every test.</p>
       <div class="actions">
         <a class="btn primary" href="Simulator.html">Play now</a>
         <a class="btn" href="Race.html">Play Race</a>
@@ -166,7 +174,7 @@
       <p class="sub">Take the wheel yourself. Crashes go through the same crash physics as the simulations.</p>
       <div class="card game"><div class="in">
         <div class="shot">
-          <img src="media/race.jpg" alt="Race mode: the player's Lexus in a pack of rival cars on a city street, with a rival spun round by a takedown">
+          <img src="media/race.jpg" alt="Race mode: the player's Ferrari SF90, boost flames burning, side by side with a Ram pickup on a city street at dusk">
           <video id="race" src="media/race-trailer.mp4" muted playsinline preload="none" data-preview="4,53"
             data-portrait="media/race-trailer-mobile.mp4"
             aria-label="One-minute trailer of the Race game mode at dusk: the start, the pack, near misses with oncoming traffic, a takedown, a jump in slow motion and a head-on crash"></video>
@@ -236,7 +244,7 @@
       <div class="sec-head">
         <span class="sec-no" aria-hidden="true">03</span>
         <h2>The garage</h2>
-        <p>Two real cars, split into their actual panels, plus a simple reference car. The game modes add ten more real vehicles, from a 204&nbsp;kg supermoto to a 15-tonne armoured car.</p>
+        <p>Two real cars, split into their actual panels, plus a simple reference car. Eight more real cars, from a Civic Type R to a Ram pickup, are in the simulator&rsquo;s garage list, and the game modes add a 204&nbsp;kg supermoto and a 15-tonne armoured car.</p>
       </div>
       <div class="garage">
         <div class="car">
@@ -283,7 +291,7 @@
         <a class="btn" href="Simulator.html?preset=brick">Brick wall test</a>
         <a class="btn" href="#simulations">All simulations</a>
       </div>
-      <div class="note"><strong>About the numbers</strong> Car Crash Simulation is an independent project for demonstration and teaching. Its physics follows real crash-test practice, but it hasn't been validated against physical crash tests. Use it to compare settings and see trends, not to predict real-world injuries.</div>
+      <div class="note"><strong>About the numbers</strong> Car Crash Simulation is an independent project for demonstration and teaching. Its physics follows real crash-test practice, but it isn't a validated model. Compared with public 56&nbsp;km/h barrier tests of three of its cars, 10 of 24 measures fall within the scatter of the real tests; the hits are too hard at first and two of the three peaks are too high. Use it to compare settings and see trends, not to predict real-world injuries.</div>
     </div>
   </section>
 </main>
@@ -301,7 +309,7 @@
       </nav>
     </div>
     <p class="indie">Car Crash Simulation · an independent project</p>
-    <p>3D car models: “<a href="https://sketchfab.com/3d-models/lexus-rx-350-rigged-rigged-driver-human-6b9a1994b2dd445c8248270c81eead6b">Lexus RX 350 + rigged (+ rigged driver (human))</a>” by menarzuw and “<a href="https://sketchfab.com/3d-models/ford-mustang-gt-500-with-pro-rig-for-free-f26a29f766844f46910547d6d2cc291d">Ford Mustang Gt 500 With pro Rig FOR FREE!</a>” by NoOb StUfFs, both under CC BY 4.0, split into parts and simplified; the game modes' other vehicles are free models from <a href="https://www.cgtrader.com/pages/terms-and-conditions">CGTrader</a> (Royalty Free License), split into parts and simplified the same way. Street textures (Race and Destruction) and Race's sky: <a href="https://polyhaven.com">Poly Haven</a>, CC0. 3D graphics by three.js.</p>
+    <p>3D car models: “<a href="https://sketchfab.com/3d-models/lexus-rx-350-rigged-rigged-driver-human-6b9a1994b2dd445c8248270c81eead6b">Lexus RX 350 + rigged (+ rigged driver (human))</a>” by menarzuw and “<a href="https://sketchfab.com/3d-models/ford-mustang-gt-500-with-pro-rig-for-free-f26a29f766844f46910547d6d2cc291d">Ford Mustang Gt 500 With pro Rig FOR FREE!</a>” by NoOb StUfFs, both under CC BY 4.0, split into parts and simplified; the other vehicles are free models from <a href="https://www.cgtrader.com/pages/terms-and-conditions">CGTrader</a> (Royalty Free License), split into parts and simplified the same way. Street textures (Race and Destruction) and Race's sky: <a href="https://polyhaven.com">Poly Haven</a>, CC0. 3D graphics by three.js.</p>
   </div>
 </footer>
 
@@ -331,7 +339,7 @@
     var still = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     var play = function (v) { var q = v.play(); if (q && q.catch) q.catch(function () { /* blocked: the controls are there */ }); };
     watch.addEventListener('click', function () {
-      hero.classList.add('cinema'); close.hidden = false; reel.hidden = false;
+      hero.classList.add('cinema'); close.hidden = false; reel.hidden = false; close.focus();
       loop.pause(); reel.muted = false; if (!reel.volume) reel.volume = 1; reel.currentTime = 0; play(reel);
       hero.scrollIntoView({ behavior: 'smooth', block: 'start' });
     });

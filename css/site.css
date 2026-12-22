@@ -131,7 +131,7 @@ img, video { display: block; max-width: 100%; }
 /* watching the trailer: it plays over everything else, which steps aside */
 .hero-reel { z-index: 1; object-fit: contain; background: #000; }
 .hero-reel[hidden] { display: none; }
-.hero.cinema .hero-shade, .hero.cinema .hero-content, .hero.cinema .hero-stats, .hero.cinema .hero-caption { opacity: 0; pointer-events: none; }
+.hero.cinema .hero-shade, .hero.cinema .hero-content, .hero.cinema .hero-stats, .hero.cinema .hero-caption { opacity: 0; visibility: hidden; transition: opacity 0.4s, visibility 0s 0.4s; }
 .hero .hero-shade, .hero .hero-content, .hero .hero-stats { transition: opacity 0.4s; }
 
 /* ---------------------------------------------------------------- home: test cards */
